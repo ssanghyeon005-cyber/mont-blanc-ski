@@ -1,5 +1,5 @@
 import { IS_MOBILE } from '../core/env';
-import { approach, clamp } from '../core/math';
+import { approach, clamp, smoothstep } from '../core/math';
 import type { SkierState } from '../skier/state';
 import { SURFACE_PHYSICS } from '../skier/surfaces';
 import type { SnowChunks, SnowSpray } from './particles';
@@ -219,16 +219,57 @@ export class SnowFx {
       );
     }
     // Spawned in the path of travel, low enough to stream past on both sides: the strongest cue for speed.
-    const rush = clamp((this.skier.speedKmh - 12) / 70, 0, 1) * 6 * budget;
-    const speed = Math.hypot(v.x, v.z) || 1;
+    // In a fall there is no snow surface rushing by, so the air itself has to carry it.
+    const { airTime, speedKmh, grounded } = this.skier;
+    const fall = grounded ? 0 : smoothstep(0.2, 1.2, airTime) * clamp((speedKmh - 40) / 110, 0, 1);
+    const rush = clamp((speedKmh - 12) / 70, 0, 1) * (6 + fall * 26) * budget;
+    const speed = v.length() || 1;
     const fx = v.x / speed;
+    const fy = v.y / speed;
     const fz = v.z / speed;
+    // Two axes across the flight path.
+    const flat = Math.hypot(fx, fz) || 1;
+    const rx = -fz / flat;
+    const rz = fx / flat;
+    const ux = -rz * fy;
+    const uy = rz * fx - rx * fz;
+    const uz = rx * fy;
+    const streak = fall > 0 ? { ...look, sizeMin: 0.006, sizeMax: 0.02, lifeMin: 0.5, lifeMax: 1.0, spread: 0.6 } : look;
     for (let i = Math.floor(rush * dt * 60 + Math.random()); i > 0; i--) {
-      const ahead = 6 + Math.random() * 16;
-      const side = (Math.random() - 0.5) * 9;
+      const ahead = 6 + Math.random() * (16 + speed * 0.45 * fall);
+      if (fall > 0) {
+        // A tube around the flight path, clear in the middle, where the skier is looking.
+        const a = Math.random() * Math.PI * 2;
+        const r = 0.9 + Math.random() ** 1.6 * 6;
+        const side = Math.cos(a) * r;
+        const up = Math.sin(a) * r;
+        this.spray.emit(
+          x + fx * ahead + rx * side + ux * up, y + fy * ahead + uy * up, z + fz * ahead + rz * side + uz * up, [0.6, 0.4, -0.4], [0, 0, 0], 1, streak,
+        );
+      } else {
+        const side = (Math.random() - 0.5) * 9;
+        this.spray.emit(
+          x + fx * ahead + rx * side, y + fy * ahead + Math.random() * 2.6 - 1.5, z + fz * ahead + rz * side, [0.6, 0.6, -0.4], [0, 0, 0], 1, look,
+        );
+      }
+    }
+    if (fall <= 0) return;
+    // Shreds of blown snow hanging off the face, torn past by the fall.
+    for (let i = Math.floor(fall * 0.42 * dt * 60 + Math.random()); i > 0; i--) {
+      const a = Math.random() * Math.PI * 2;
+      const r = 2.6 + Math.random() * 5;
+      const ahead = 14 + speed * (0.25 + Math.random() * 0.5);
       this.spray.emit(
-        x + fx * ahead - fz * side, y + (v.y / speed) * ahead + Math.random() * 2.6 - 1.5, z + fz * ahead + fx * side,
-        [0.6, 0.6, -0.4], [0, 0, 0], 1, look,
+        x + fx * ahead + (rx * Math.cos(a) + ux * Math.sin(a)) * r, y + fy * ahead + uy * Math.sin(a) * r, z + fz * ahead + (rz * Math.cos(a) + uz * Math.sin(a)) * r,
+        [0.8, 0.6, -0.5], [0, 0, 0], 1, { color: 0xf4f8ff, sizeMin: 0.9, sizeMax: 2.4, lifeMin: 0.9, lifeMax: 1.5, alpha: 0.2, spread: 1, jitter: 0.8 },
+      );
+    }
+    // Loose snow streams off the skis for the first seconds.
+    const shed = fall * Math.exp(-airTime * 0.45);
+    for (const ski of [-SKI_STANCE, SKI_STANCE]) {
+      this.spray.emit(
+        this.skier.pos.x + rx * ski, this.skier.pos.y + 0.05, this.skier.pos.z + rz * ski, [v.x * 0.93, v.y * 0.93, v.z * 0.93], [0, 0.6, 0],
+        Math.floor(shed * 9 * budget * dt * 60 + Math.random()), { ...look, sizeMin: 0.002, sizeMax: 0.009, lifeMin: 0.3, lifeMax: 0.7, spread: 0.9, jitter: 1.2 },
       );
     }
   }

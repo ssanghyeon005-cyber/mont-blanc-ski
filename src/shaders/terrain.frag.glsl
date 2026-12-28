@@ -79,6 +79,22 @@ float snowCover(vec2 p) {
   return smoothstep(0.40, 0.53, n);
 }
 
+/**
+ * What wind does to a snow surface over a night, a few centimetres high: x = small ripples with a gentle
+ * windward and a steep lee side, y = a thin crust, torn away in patches.
+ */
+vec2 windSkin(vec2 p) {
+  const vec2 W = vec2(WIND_COS, WIND_SIN);
+  vec2 q = vec2(dot(p, W), dot(p, vec2(-W.y, W.x)));
+  float phase = q.x / 0.27 + vnoise(q / vec2(0.62, 0.85)) * 3.4 + vnoise(q / vec2(0.19, 0.27) + 7.0) * 0.9;
+  float f = fract(phase);
+  float ripple = smoothstep(0.0, 0.74, f) * (1.0 - smoothstep(0.74, 1.0, f));
+  ripple *= smoothstep(0.36, 0.80, vnoise(q / vec2(0.9, 0.55) + 21.0) * 0.62 + vnoise(p / 3.9 + 50.0) * 0.38);
+  // Ragged at every scale, so it reads as torn relief and never as a drawn outline.
+  float skin = vnoise(q / vec2(0.95, 0.42) + 40.0) * 0.40 + vnoise(q / vec2(0.36, 0.17) + 3.0) * 0.28 + vnoise(p / 0.11) * 0.20 + vnoise(p / 0.047 + 9.0) * 0.12;
+  return vec2(ripple, smoothstep(0.42, 0.64, skin));
+}
+
 /** Analytic soft shadow of the skier, cast onto the snow. */
 float bodyShadow(vec3 p) {
   vec3 rel = p - uBodyA[0].xyz;
@@ -265,9 +281,10 @@ void main() {
 
     float tone = 0.5 + (0.10 + 0.90 * facing) * (fbm(vec2(p.x + p.y, vWorldPos.y * 1.2) * 0.021) - 0.5);
     float stain = fbm(vec2(p.x - p.y, vWorldPos.y * 0.9) * 0.034 + 7.0);
-    rockAlb = mix(vec3(0.145, 0.143, 0.146), vec3(0.330, 0.310, 0.288), smoothstep(0.25, 0.75, tone));
-    rockAlb = mix(rockAlb, vec3(0.380, 0.285, 0.205), smoothstep(0.50, 0.85, stain) * 0.45);
-    rockAlb *= (1.0 + patina) * (1.0 - 0.62 * cracks);
+    // Mont Blanc granite: pale and matt, warm where it has weathered.
+    rockAlb = mix(vec3(0.225, 0.218, 0.214), vec3(0.405, 0.385, 0.360), smoothstep(0.22, 0.78, tone));
+    rockAlb = mix(rockAlb, vec3(0.430, 0.335, 0.250), smoothstep(0.50, 0.85, stain) * 0.42);
+    rockAlb *= (1.0 + patina) * (1.0 - 0.48 * cracks);
     rockAlb *= mix(0.975, 0.80 + 0.35 * smoothstep(-0.6, 0.6, r1.w) + 0.22 * r2.w, facing);
     // Pale feldspar and dark mica speckle, plus lichen-dark hollows.
     rockAlb *= clamp(1.0 + (skin.w * 22.0 + coarse.w * 16.0) * facing, 0.55, 1.5);
@@ -323,6 +340,17 @@ void main() {
         trackHeight(trackAt(p + vec2(0.0, e), lod)) - trackHeight(trackAt(p - vec2(0.0, e), lod))
       ) / (2.0 * e);
       g += trackG;
+    }
+
+    // Wind ripples and broken crust: the texture between the big drifts and the single grains.
+    float skinFade = (1.0 - smoothstep(0.035, 0.13, footprint)) * (1.0 - 0.8 * masks.y) * (1.0 - smoothstep(0.01, 0.05, track.x + track.y)) * (1.0 - masks.z);
+    if (skinFade > 0.01) {
+      float windy = smoothstep(0.30, 0.68, masks.w + (vnoise(p / 6.3 + 17.0) - 0.5) * 0.7);
+      vec2 height = vec2(mix(0.004, 0.0125, windy), mix(0.004, 0.017, max(masks.x, windy * 0.8))) * skinFade;
+      float e = max(0.014, footprint * 0.7);
+      vec2 s0 = windSkin(p), sx = windSkin(p + vec2(e, 0.0)), sy = windSkin(p + vec2(0.0, e));
+      g += vec2(dot(sx - s0, height), dot(sy - s0, height)) / e;
+      cavity += dot(s0 - vec2(0.35, 0.5), height) * 9.0;
     }
 
     // Clods belong to churned snow. Settled snow is silky, with only a fine sugary grain up close.
@@ -467,7 +495,8 @@ void main() {
   vec3 N = normalize(mix(snowN, rockN, rockMask));
   vec3 alb = mix(snowAlb, rockAlb, rockMask);
   float snow = 1.0 - rockMask;
-  rough = mix(rough, clamp(0.82 - 0.35 * (1.0 - rockAO), 0.45, 0.9), rockMask);
+  rough = mix(rough, 0.94, rockMask);
+  float matt = 1.0 - 0.88 * rockMask; // dry granite has next to no sheen, least of all in its cracks
 
   // ---- Sunlight ------------------------------------------------------------------------------
   float sunVis = (1.0 - 0.85 * crevasse) * (1.0 - 0.6 * ledges) * clamp(1.0 + farRelief * 0.45, 0.8, 1.0) * macroSun * (1.0 - cloudShadowAt(p)) * mix(1.0, 0.32, uStorm);
@@ -511,6 +540,9 @@ void main() {
   // Sunlit snow around lights up hollows and shaded walls.
   ambient += uSunColor * uSunIntensity * (1.0 - macro.z * 0.8) * 0.10 * macroSun * (0.4 + 0.6 * microAO);
 
+  // Snowfields all around throw light into shaded rock, so its dark sides stay grey instead of black.
+  ambient += (uGroundBounce * 0.30 + skyLight * 0.22) * uShadowFill * rockMask * mix(0.45, 1.0, rockAO) * mix(0.6, 1.0, macro.z);
+
   vec3 col = alb * (direct + ambient);
 
   // ---- Subsurface glow -----------------------------------------------------------------------
@@ -523,9 +555,9 @@ void main() {
   float NdotH = max(0.0, dot(N, H)), NdotV = max(0.0, dot(N, V));
   float fres = 0.02 + 0.98 * pow(1.0 - max(0.0, dot(V, H)), 5.0);
   float gloss = 1.0 - forest * snow;
-  col += uSunColor * uSunIntensity * highlight(NdotH, max(NdotV, 0.02), max(0.0, NdotL), rough) * fres * sunVis * gloss * 3.0;
+  col += uSunColor * uSunIntensity * highlight(NdotH, max(NdotV, 0.02), max(0.0, NdotL), rough) * fres * sunVis * gloss * matt * 3.0;
   float mirror = skyMirror(0.02, rough, NdotV) * mix(0.55, 1.0, iceMask * snow);
-  col += textureLod(uSky, reflect(-V, normalize(mix(baseN, N, 0.6))), rough * 5.0).rgb * mirror * ao * microAO * gloss;
+  col += textureLod(uSky, reflect(-V, normalize(mix(baseN, N, 0.6))), rough * 5.0).rgb * mirror * ao * microAO * gloss * matt;
 
   if (uGlints > 0.0 && dist < 30.0 && rockMask < 0.5) {
     float fade = (1.0 - smoothstep(9.0, 30.0, dist)) * (1.0 - uStorm) * (1.0 - 0.5 * inTrench);

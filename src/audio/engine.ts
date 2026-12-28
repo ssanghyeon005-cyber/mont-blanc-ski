@@ -103,9 +103,12 @@ export class AudioEngine {
     this.master.gain.setTargetAtTime(a.muted ? 0 : a.masterVolume * 0.8, ctx.currentTime, 0.04);
 
     // In the air the snow falls silent and the wind takes over.
+    // It keeps rising through a long fall: louder, sharper, and beating against the ears.
+    const fall = a.grounded ? 0 : clamp(a.airTime / 1.2, 0, 1) * clamp((a.speedKmh - 60) / 160, 0, 1);
+    const beat = 1 + fall * 0.22 * Math.sin(ctx.currentTime * 31) * Math.sin(ctx.currentTime * 7.3);
     const wind = a.windIntensity * (a.grounded ? 1 : 1.25);
-    this.set(this.wind, a.windFreqHz, 0.7 + a.tuck * 0.5, wind * 0.55);
-    this.set(this.rumble, 120 + a.speedNorm * 160, 0.5, wind * wind * 0.7 + a.chatterIntensity * 0.22);
+    this.set(this.wind, a.windFreqHz + fall * 900, 0.7 + a.tuck * 0.5, wind * (0.55 + fall * 0.4) * beat);
+    this.set(this.rumble, 120 + a.speedNorm * 160 + fall * 90, 0.5, (wind * wind * 0.7 + fall * 0.5) * beat + a.chatterIntensity * 0.22);
 
     const tone = SNOW_TONE[a.surface];
     const slide = a.grounded ? Math.pow(clamp(a.speedMs / 28, 0, 1), 0.7) : 0;

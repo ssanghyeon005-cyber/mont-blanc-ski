@@ -127,7 +127,9 @@ export function createSkierRig(): SkierRig {
       const buckle = add(g, new TorusGeometry(0.052, 0.006, 6, 18, Math.PI), accent, 0, y, z, -Math.PI / 2 + 0.35);
       buckle.scale.set(1.04, 1.05, 1);
     }
-    add(g, new CylinderGeometry(0.088, 0.072, 0.3, 16, 1, true), cuffFabric, 0, 0.38, 0.0, -0.2);
+    // Trouser leg up to the knee, closed on top: in a fall the skier looks straight down at it.
+    add(g, new CylinderGeometry(0.066, 0.075, 0.06, 24), cuffFabric, 0, 0.25, -0.004, -0.3);
+    add(g, new CapsuleGeometry(0.062, 0.16, 12, 28), cuffFabric, 0, 0.335, -0.034, -0.3).scale.set(1, 1, 1.12);
     return g;
   };
 
