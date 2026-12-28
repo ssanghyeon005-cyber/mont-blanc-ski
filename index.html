@@ -15,7 +15,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-title" content="몽블랑 스키" />
   <meta name="theme-color" content="#0d1b2e" />
-  <script type="module" crossorigin src="./assets/index-CfKaBSHt.js"></script>
+  <script type="module" crossorigin src="./assets/index-DAaYr_Yj.js"></script>
   <link rel="stylesheet" crossorigin href="./assets/index-BNS0cRBx.css">
 </head>
 <body>
@@ -193,11 +193,18 @@
         window.__showBootError((r && r.message) ? r.message : String(r || '비동기 초기화 실패'));
       }
     });
-    setTimeout(function () {
-      if (!window.__skiAppReady) {
+    // Slow connections may take minutes: only a loader that has shown no progress for 60 s is stuck.
+    var lastMsg = '', lastChange = Date.now();
+    var watch = setInterval(function () {
+      var el = document.getElementById('loaderMsg');
+      var msg = el ? el.textContent : '';
+      if (msg !== lastMsg) { lastMsg = msg; lastChange = Date.now(); }
+      if (window.__skiAppReady) clearInterval(watch);
+      else if (Date.now() - lastChange > 60000) {
+        clearInterval(watch);
         window.__showBootError('로딩 시간 초과 — 네트워크 상태 또는 브라우저 WebGL 지원을 확인해 주세요.');
       }
-    }, 60000);
+    }, 1000);
   </script>
 
 </body>
