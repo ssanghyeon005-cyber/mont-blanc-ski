@@ -116,23 +116,34 @@ vec3 grains(vec2 q) {
   return vec3(id.yz - 0.5, (id.x - 0.5) * 0.7 + 0.22 - best * 1.1);
 }
 
-/** Individual snow crystals catching the sun: world-anchored, so they twinkle as you move. */
-float glintLayer(vec2 p, float cell, vec3 N, vec3 H) {
+/**
+ * Single snow crystals that happen to mirror the sun into the eye. In photographs of real snow they are
+ * rare, no larger than a point, and mostly just a little brighter than the snow around them; only one in
+ * a great many is dazzling. They gather where the slope itself faces halfway between sun and eye.
+ */
+float glintLayer(vec2 p, float cell, mat2 toPixels, vec3 N, vec3 H) {
   vec2 g = p / cell;
   vec3 r = hash23(g);
   vec2 r2 = hash23(g + 913.0).xy;
   float ang = r.x * 6.28318;
-  float tilt = sqrt(r.y) * 1.5; // crystals lie every way up, so some flash whichever way the sun stands
+  float tilt = 0.50 * sqrt(-log(1.0 - 0.999 * r.y)); // most crystals lie flat, few stand up
   vec3 mn = normalize(N + vec3(cos(ang) * tilt, 0.0, sin(ang) * tilt));
-  float facet = smoothstep(0.989, 0.998, dot(mn, H));
-  float dotR = length(fract(g) - 0.25 - 0.5 * r2);
-  return facet * (1.0 - smoothstep(0.20, 0.42, dotR)) * (0.15 + 2.2 * r.z * r.z);
+  float facet = smoothstep(0.9975, 0.9995, dot(mn, H));
+  if (facet <= 0.0) return 0.0;
+  // Measured in pixels, so a crystal stays a round point however obliquely the slope is seen.
+  vec2 px = toPixels * ((fract(g) - 0.3 - 0.4 * r2) * cell);
+  float power = r.z * r.z;
+  power *= power;
+  return facet * exp(-dot(px, px) * 2.6) * (0.10 + 1.9 * power * power);
 }
-float glints(vec2 p, float footprint, vec3 N, vec3 H) {
-  float level = max(0.0, log2(footprint * 2.2 / 0.005));
+float glints(vec2 p, vec2 fx, vec2 fy, float footprint, vec3 N, vec3 H) {
+  float det = fx.x * fy.y - fx.y * fy.x;
+  if (abs(det) < 1e-12) return 0.0;
+  mat2 toPixels = mat2(fy.y, -fx.y, -fy.x, fx.x) / det;
+  float level = max(0.0, log2(footprint * 3.0 / 0.006));
   float l0 = floor(level);
-  float c0 = 0.005 * exp2(l0);
-  return mix(glintLayer(p, c0, N, H), glintLayer(p + 37.7, c0 * 2.0, N, H), level - l0);
+  float c0 = 0.006 * exp2(l0);
+  return mix(glintLayer(p, c0, toPixels, N, H), glintLayer(p + 37.7, c0 * 2.0, toPixels, N, H), level - l0);
 }
 
 /** Triplanar rock relief as a world-space surface gradient; no smearing on vertical walls. */
@@ -192,6 +203,8 @@ void main() {
     r1.xyz = r1.zyx;
     vec4 r2 = vec4(0.0);
     float fine = 1.0 - smoothstep(350.0, 1100.0, dist);
+    // Painted relief has no silhouette. Seen almost edge-on it would only stretch into streaks.
+    float facing = smoothstep(0.02, 0.42, dot(baseN, V));
     if (fine > 0.0) r2 = rockTriplanar(q + 5.0, bw, 16.0) * fine;
     // The big blocks are real geometry, so their slope comes from the displacement layer itself.
     float blocks = rockRelief(macro.xy);
@@ -206,6 +219,7 @@ void main() {
       coarse = graniteSkin(q.zyx * 0.23 + 3.0, bw.zyx) * skinFade;
       sg += skin.xyz * 1.5 + coarse.zyx * 2.2;
     }
+    sg *= facing;
     sg -= blockN * dot(blockN, sg);
     rockN = normalize(blockN - sg);
     // Broken granite: flat faces of every size, each tilted its own way, split by joints. Computed in
@@ -232,29 +246,33 @@ void main() {
       }
       tilt -= blockN * dot(blockN, tilt);
       bigTilt -= blockN * dot(blockN, bigTilt);
-      cracks = min(cracks, 1.0);
+      tilt *= facing;
+      bigTilt *= facing;
+      patina *= facing;
+      cracks = min(cracks, 1.0) * facing;
       sg += tilt;
       rockN = normalize(blockN - sg);
     }
     // Snow needs a ledge, not just a pebble's edge: judge steepness from the broad shapes only.
-    vec3 ledge = r0.xyz * mix(0.42, 0.25, blocks) + bigTilt * 0.95;
+    vec3 ledge = r0.xyz * mix(0.42, 0.25, blocks) * facing + bigTilt * 0.95;
     ledge = normalize(blockN - ledge + blockN * dot(blockN, ledge));
 
     // Snow lies on ledges and in hollows; the border follows the relief instead of a soft blend.
-    float relief = r0.w * 0.26 + r1.w * 0.24 + r2.w * 0.13;
+    float relief = (r0.w * 0.26 + r1.w * 0.24 + r2.w * 0.13) * mix(0.12, 1.0, facing);
     float exposure = masks.z + relief - smoothstep(0.50, 0.86, ledge.y) * 0.55 + macro.w * 0.10 - cracks * 0.12;
-    float soften = 0.05 + min(fwidth(exposure), 0.7);
+    float soften = 0.05 + min(fwidth(exposure), 0.3);
     rockMask = smoothstep(0.40 - soften, 0.40 + soften, exposure) * smoothstep(0.02, 0.2, masks.z);
 
-    float tone = fbm(vec2(p.x + p.y, vWorldPos.y * 1.2) * 0.021);
+    float tone = 0.5 + (0.10 + 0.90 * facing) * (fbm(vec2(p.x + p.y, vWorldPos.y * 1.2) * 0.021) - 0.5);
     float stain = fbm(vec2(p.x - p.y, vWorldPos.y * 0.9) * 0.034 + 7.0);
     rockAlb = mix(vec3(0.145, 0.143, 0.146), vec3(0.330, 0.310, 0.288), smoothstep(0.25, 0.75, tone));
     rockAlb = mix(rockAlb, vec3(0.380, 0.285, 0.205), smoothstep(0.50, 0.85, stain) * 0.45);
     rockAlb *= (1.0 + patina) * (1.0 - 0.62 * cracks);
-    rockAlb *= 0.80 + 0.35 * smoothstep(-0.6, 0.6, r1.w) + 0.22 * r2.w;
+    rockAlb *= mix(0.975, 0.80 + 0.35 * smoothstep(-0.6, 0.6, r1.w) + 0.22 * r2.w, facing);
     // Pale feldspar and dark mica speckle, plus lichen-dark hollows.
-    rockAlb *= clamp(1.0 + skin.w * 22.0 + coarse.w * 16.0, 0.55, 1.5);
+    rockAlb *= clamp(1.0 + (skin.w * 22.0 + coarse.w * 16.0) * facing, 0.55, 1.5);
     rockAO = (1.0 - 0.55 * cracks) * (smoothstep(-1.5, 0.35, r0.w) * 0.55 + smoothstep(-1.2, 0.3, r1.w) * 0.28 + smoothstep(-1.0, 0.3, r2.w) * 0.17);
+    rockAO = mix(0.82, rockAO, facing);
   }
 
   // Bare ice is rare: most of it carries a thin, broken cover of blown snow.
@@ -509,10 +527,11 @@ void main() {
   float mirror = skyMirror(0.02, rough, NdotV) * mix(0.55, 1.0, iceMask * snow);
   col += textureLod(uSky, reflect(-V, normalize(mix(baseN, N, 0.6))), rough * 5.0).rgb * mirror * ao * microAO * gloss;
 
-  if (uGlints > 0.0 && dist < 90.0 && rockMask < 0.5) {
-    float fade = (1.0 - smoothstep(35.0, 90.0, dist)) * (1.0 - uStorm) * (1.0 - 0.5 * inTrench);
-    float sparkle = glints(p, footprint, normalize(mix(baseN, N, 0.5)), H);
-    col += uSunColor * sparkle * fade * sunVis * snow * uGlints * 26.0 * (1.0 - 0.7 * iceMask);
+  if (uGlints > 0.0 && dist < 30.0 && rockMask < 0.5) {
+    float fade = (1.0 - smoothstep(9.0, 30.0, dist)) * (1.0 - uStorm) * (1.0 - 0.5 * inTrench);
+    float sparkle = glints(p, fx, fy, footprint, normalize(mix(baseN, N, 0.35)), H);
+    // Bare ice has no loose crystals.
+    col += uSunColor * sparkle * fade * sunVis * snow * uGlints * 9.0 * (1.0 - iceMask);
   }
 
   // Spindrift: the wind drags thin veils of loose snow along the ground.
