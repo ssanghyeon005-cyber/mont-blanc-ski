@@ -30,7 +30,7 @@ async function boot(): Promise<void> {
   const field = await loadTerrain((msg) => (dom.loaderMsg.textContent = msg));
   dom.demAttr.textContent = field.usingDem
     ? 'Elevation: AWS Open Data Terrain Tiles / Mapzen (Chamonix · Mont Blanc)'
-    : 'Procedural Alpine Terrain (DEM fallback)';
+    : '가상 지형으로 실행 중 · 실제 몽블랑 지형을 받지 못했어요. 새로고침해 주세요.';
 
   dom.loaderMsg.textContent = '셰이더·장비·눈 입자 초기화 중...';
   await yieldToUI();
@@ -40,7 +40,7 @@ async function boot(): Promise<void> {
 
   window.__skiAppReady = true;
   dom.loader.classList.add('hidden');
-  if (!field.usingDem) showToast('DEM OFFLINE · PROCEDURAL ALPINE FALLBACK ACTIVE', 'sketchy');
+  if (!field.usingDem) showToast('실제 지형을 받지 못해 가상 지형으로 시작합니다 · 새로고침해 주세요', 'sketchy');
   if (import.meta.env.DEV) window.__ski = game;
   game.run();
 }
