@@ -41,6 +41,8 @@ export interface Peak extends Place {
 }
 export interface DropZone extends Place {
   id: string;
+  /** Cliffs and steep faces: metres of height that go by, shown in the menu instead of the altitude. */
+  plunge?: number;
 }
 
 export const ALPINE_PEAKS: readonly Peak[] = [
@@ -60,6 +62,11 @@ export const DROP_ZONES: readonly DropZone[] = [
   { id: 'plan_aiguille', name: "PLAN DE L'AIGUILLE — GLACIER BOWL", lat: 45.8975, lon: 6.8915, procX: 160, procZ: -140 },
   { id: 'cosmiques', name: 'COSMIQUES COULOIR — GRANITE CHUTE', lat: 45.8736, lon: 6.8842, procX: 520, procZ: 860 },
   { id: 'glacier_geant', name: 'GLACIER DU GÉANT — HIGH POWDER', lat: 45.8678, lon: 6.9175, procX: -180, procZ: 1740 },
+  // Found by simulating thousands of runs on the real terrain: big falls that stay big when steered off line.
+  { id: 'midi_descent', name: 'MIDI 1400 — NORTH FACE DESCENT', lat: 45.879509, lon: 6.886950, procX: -640, procZ: 540, plunge: 1400 },
+  { id: 'midi_cliff', name: 'MIDI CLIFF — WEST DROP', lat: 45.875190, lon: 6.881144, procX: -900, procZ: 300, plunge: 200 },
+  { id: 'tacul_cliff', name: 'TACUL CLIFF — LONG AIR', lat: 45.858453, lon: 6.881918, procX: -420, procZ: 1120, plunge: 340 },
+  { id: 'geant_cliff', name: 'GÉANT CLIFF — SOUTH DROP', lat: 45.857553, lon: 6.960623, procX: 520, procZ: 860, plunge: 200 },
 ];
 
 export interface CameraMode {

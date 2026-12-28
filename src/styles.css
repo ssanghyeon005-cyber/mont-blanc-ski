@@ -133,7 +133,16 @@ html, body {
   opacity: 0; pointer-events: none; transform: translateY(-4px);
   transition: opacity 0.2s ease, transform 0.2s ease;
 }
-.top-left:hover #dropMenu, .top-left.open #dropMenu { opacity: 1; pointer-events: auto; transform: translateY(0); }
+.top-left.open #dropMenu { opacity: 1; pointer-events: auto; transform: translateY(0); }
+/* On touch screens a tap would leave the menu "hovered" and open. */
+@media (hover: hover) {
+  .top-left:hover #dropMenu { opacity: 1; pointer-events: auto; transform: translateY(0); }
+}
+/* Two columns where there is no height for one: the drop-ins, then the cliffs. */
+@media (max-height: 520px) {
+  .top-left { align-items: flex-start; }
+  #dropMenu { display: grid; grid-auto-flow: column; grid-template-rows: repeat(6, auto); width: max-content; column-gap: 6px; }
+}
 .drop-btn {
   display: flex; align-items: center; gap: 7px;
   padding: 4px 8px; border-radius: 5px; border: 1px solid rgba(255,255,255,0.1);
@@ -148,7 +157,10 @@ html, body {
   font-family: ui-monospace, monospace; font-weight: 700; width: 14px; text-align: center;
   color: #f26c42;
 }
-.drop-btn .alt { margin-left: auto; font-family: ui-monospace, monospace; opacity: 0.72; padding-left: 8px; }
+.drop-title { margin-top: 4px; padding: 3px 8px; border-radius: 5px; background: rgba(8, 14, 26, 0.62); font-size: 10px; font-weight: 700; letter-spacing: 0.06em; color: #ffb59a; }
+.drop-btn.plunge { border-color: rgba(242, 108, 66, 0.42); }
+.drop-btn .alt { margin-left: auto; font-family: ui-monospace, monospace; opacity: 0.72; padding-left: 8px; white-space: nowrap; }
+.drop-btn.plunge .alt { color: #ffb59a; opacity: 1; padding-left: 0; }
 
 .top-right-wrap {
   position: absolute; top: 16px; right: 18px;

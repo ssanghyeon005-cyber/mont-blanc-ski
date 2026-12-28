@@ -1,3 +1,4 @@
+import { DROP_ZONES } from '../config';
 import { IS_MOBILE } from '../core/env';
 import { clamp } from '../core/math';
 import { isQualityId, type QualityId } from '../render/quality';
@@ -61,7 +62,7 @@ function bindKeyboard(input: InputState, skier: SkierState, settings: Settings, 
     KeyH: () => game.cycleHud(),
     Escape: () => dom.settingsPanel.classList.remove('open'),
   };
-  for (let i = 1; i <= 6; i++) actions[`Digit${i}`] = () => game.spawn(i - 1);
+  DROP_ZONES.slice(0, 10).forEach((_, i) => (actions[`Digit${(i + 1) % 10}`] = () => game.spawn(i)));
 
   window.addEventListener('keydown', (e) => {
     if (e.code === 'Space') e.preventDefault();

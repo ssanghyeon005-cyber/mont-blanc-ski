@@ -79,14 +79,15 @@ export class Game implements GameActions {
         showToast(`${heavy ? 'HEAVY LANDING' : 'STOMPED'} · ${airTime.toFixed(1)}s AIR`, heavy ? 'sketchy' : 'stomped');
         this.fx.land(impact);
       },
-      onBoundary: () => showToast('MASSIF BOUNDARY · PRESS R OR 1-6 TO DROP IN'),
+      onBoundary: () => showToast('MASSIF BOUNDARY · PRESS R OR 1-0 TO DROP IN'),
     });
     this.cameraRig = new CameraRig(this.camera, this.rig, this.skier, field);
 
     const place = (p: Place): { x: number; z: number } => (field.usingDem ? latLonToWorld(p.lat, p.lon) : { x: p.procX, z: p.procZ });
     this.drops = DROP_ZONES.map((z) => {
       const p = place(z);
-      return field.findDropPoint(p.x, p.z);
+      // The cliff starts are exact; anywhere else nearby may miss the edge.
+      return z.plunge && field.usingDem ? p : field.findDropPoint(p.x, p.z);
     });
     this.hud = new Hud(this.skier, (i) => place(ALPINE_PEAKS[i]));
     this.hud.buildDropMenu((i) => field.macroHeight(this.drops[i].x, this.drops[i].z), (i) => this.spawn(i));

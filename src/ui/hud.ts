@@ -23,16 +23,22 @@ export class Hud {
 
   buildDropMenu(elevation: (index: number) => number, onSelect: (index: number) => void): void {
     dom.dropMenu.replaceChildren(
-      ...DROP_ZONES.map((zone, i) => {
+      ...DROP_ZONES.flatMap((zone, i) => {
         const btn = document.createElement('button');
         btn.className = 'drop-btn';
-        btn.innerHTML = `<span class="k">${i + 1}</span><span>${zone.name.split(' — ')[0]}</span><span class="alt">${Math.round(elevation(i))}m</span>`;
+        const info = zone.plunge ? `▼${zone.plunge}m` : `${Math.round(elevation(i))}m`;
+        btn.classList.toggle('plunge', !!zone.plunge);
+        btn.innerHTML = `<span class="k">${(i + 1) % 10}</span><span>${zone.name.split(' — ')[0]}</span><span class="alt">${info}</span>`;
         btn.addEventListener('click', (e) => {
           e.stopPropagation();
           onSelect(i);
           dom.topLeft.classList.remove('open');
         });
-        return btn;
+        if (!zone.plunge || DROP_ZONES[i - 1]?.plunge) return [btn];
+        const title = document.createElement('div');
+        title.className = 'drop-title';
+        title.textContent = '절벽 · 급경사';
+        return [title, btn];
       }),
     );
   }
