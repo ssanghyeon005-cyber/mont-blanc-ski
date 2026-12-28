@@ -1,0 +1,51 @@
+import { WebGLRenderer } from 'three';
+import { yieldToUI } from './core/env';
+import { Game } from './game';
+import { loadTerrain } from './terrain/loadTerrain';
+import { dom, showToast } from './ui/dom';
+
+declare global {
+  interface Window {
+    /** Boot watchdog defined in index.html, so it also works if this bundle fails to load. */
+    __skiAppReady: boolean;
+    __showBootError(msg: string): void;
+    __ski?: Game;
+  }
+}
+
+async function boot(): Promise<void> {
+  dom.canvas.addEventListener('webglcontextlost', (e) => {
+    e.preventDefault();
+    window.__skiAppReady = false;
+    dom.loader.classList.remove('hidden');
+    window.__showBootError('WebGL 컨텍스트가 손실되었습니다. 다시 시도해 주세요.');
+  });
+
+  // Antialiasing happens in the HDR render target, so the canvas itself does not need it.
+  const renderer = new WebGLRenderer({ canvas: dom.canvas, antialias: false, powerPreference: 'high-performance' });
+  if (!renderer.extensions.has('EXT_color_buffer_float') && !renderer.extensions.has('EXT_color_buffer_half_float')) {
+    throw new Error('이 기기의 GPU는 HDR 렌더링을 지원하지 않습니다.');
+  }
+
+  const field = await loadTerrain((msg) => (dom.loaderMsg.textContent = msg));
+  dom.demAttr.textContent = field.usingDem
+    ? 'Elevation: AWS Open Data Terrain Tiles / Mapzen (Chamonix · Mont Blanc)'
+    : 'Procedural Alpine Terrain (DEM fallback)';
+
+  dom.loaderMsg.textContent = '셰이더·장비·눈 입자 초기화 중...';
+  await yieldToUI();
+  const game = new Game(renderer, field);
+  game.frame(1 / 60);
+  await yieldToUI();
+
+  window.__skiAppReady = true;
+  dom.loader.classList.add('hidden');
+  if (!field.usingDem) showToast('DEM OFFLINE · PROCEDURAL ALPINE FALLBACK ACTIVE', 'sketchy');
+  if (import.meta.env.DEV) window.__ski = game;
+  game.run();
+}
+
+boot().catch((err: unknown) => {
+  console.error(err);
+  window.__showBootError(err instanceof Error ? err.message : 'WebGL 초기화 중 오류 발생');
+});

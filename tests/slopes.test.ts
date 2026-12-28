@@ -1,0 +1,181 @@
+import { beforeEach, describe, expect, it } from 'vitest';
+import { createAudioTelemetry } from '../src/audio/telemetry';
+import { InputState } from '../src/input/input';
+import { SkiPhysics } from '../src/skier/physics';
+import { createSkierState } from '../src/skier/state';
+import type { TerrainField, TerrainSample } from '../src/terrain/terrainField';
+import { DEG2RAD, RAD2DEG } from '../src/core/math';
+import type { Settings } from '../src/ui/settings';
+
+const settings: Settings = {
+  lookSens: 1, tiltSens: 1, invertY: false, smoothCarve: false, motionBlur: false, volume: 1, muted: false, avalanches: true,
+};
+const BOUND = 2000;
+
+/** A hill given by a height function of z only; the skier starts at the origin facing -z. */
+function hill(height: (z: number) => number) {
+  const sample = (_x: number, z: number): TerrainSample => {
+    const gz = (height(z + 0.05) - height(z - 0.05)) / 0.1;
+    const ny = 1 / Math.hypot(1, gz);
+    return { y: height(z), nx: 0, ny, nz: -gz * ny, gx: 0, gz, slopeDeg: Math.acos(ny) * RAD2DEG, surface: 'powder' };
+  };
+  const field = { sample, macroHeight: (_x: number, z: number) => height(z), playHalfBound: BOUND } as unknown as TerrainField;
+  const skier = createSkierState();
+  const input = new InputState();
+  const events = { landings: 0, boundary: 0 };
+  const physics = new SkiPhysics(skier, input, field, settings, createAudioTelemetry(), {
+    onLand: () => events.landings++,
+    onBoundary: () => events.boundary++,
+  });
+  skier.started = true;
+  skier.pos.set(0, height(0), 0);
+  const run = (seconds: number, each?: () => void): void => {
+    for (let i = 0; i < seconds * 80; i++) {
+      physics.step(1 / 80);
+      each?.();
+    }
+  };
+  return { skier, input, run, events };
+}
+/** Facing -z, so a positive angle climbs. */
+const ramp = (deg: number) => (z: number): number => -z * Math.tan(deg * DEG2RAD);
+const push = (h: ReturnType<typeof hill>, speed: number, deg: number): void => {
+  h.skier.vel.set(0, Math.sin(deg * DEG2RAD), -Math.cos(deg * DEG2RAD)).multiplyScalar(speed);
+};
+
+describe('uphill and downhill', () => {
+  let flat: number;
+  beforeEach(() => {
+    const h = hill(ramp(0));
+    h.input.keys.add('KeyW');
+    h.run(12);
+    flat = h.skier.speedKmh;
+  });
+
+  it('poling on the flat is far slower than skiing downhill', () => {
+    const down = hill(ramp(-25));
+    down.input.keys.add('KeyW');
+    down.run(12);
+    expect(flat).toBeGreaterThan(12);
+    expect(flat).toBeLessThan(32);
+    expect(down.skier.speedKmh).toBeGreaterThan(flat * 2);
+  });
+
+  it('climbs slowly, and slower the steeper it gets', () => {
+    const speeds = [5, 12, 20].map((deg) => {
+      const h = hill(ramp(deg));
+      h.input.keys.add('KeyW');
+      h.run(10);
+      return h.skier.vFwd * 3.6;
+    });
+    expect(speeds[0]).toBeLessThan(flat);
+    expect(speeds[1]).toBeLessThan(speeds[0]);
+    expect(speeds[2]).toBeLessThan(speeds[1]);
+    expect(speeds[2]).toBeGreaterThan(2);
+  });
+
+  it('coasting uphill stops, then slides back and swings round to face downhill', () => {
+    for (const deg of [6, 15, 25]) {
+      const h = hill(ramp(deg));
+      push(h, 12, deg);
+      let top = 0;
+      let backwards = 0;
+      h.run(14, () => {
+        top = Math.max(top, h.skier.pos.y);
+        backwards = Math.min(backwards, h.skier.vFwd);
+      });
+      // Never higher than the speed can carry it.
+      expect(top).toBeLessThan((12 * 12) / (2 * 9.81));
+      expect(h.skier.pos.y).toBeLessThan(top - (deg > 10 ? 0.5 : 0.02));
+      expect(backwards).toBeGreaterThan(-8);
+      // The slope falls towards +z, so facing downhill is a yaw of half a turn.
+      if (deg > 10) expect(Math.cos(h.skier.skiYaw)).toBeLessThan(-0.5);
+    }
+  });
+
+  it('cannot hang on a slope too steep to climb', () => {
+    for (const deg of [29, 31, 35]) {
+      const h = hill(ramp(deg));
+      h.input.keys.add('KeyW');
+      h.run(12);
+      expect(h.skier.pos.y).toBeLessThan(-10);
+    }
+  });
+
+  it('reaches a higher speed on a steeper slope', () => {
+    const v = [10, 20, 30].map((deg) => {
+      const h = hill(ramp(-deg));
+      h.run(15);
+      return h.skier.speedKmh;
+    });
+    expect(v[1]).toBeGreaterThan(v[0] * 1.3);
+    expect(v[2]).toBeGreaterThan(v[1] * 1.1);
+  });
+
+  it('small bumps do not act as a hidden brake', () => {
+    const smooth = hill(ramp(-15));
+    const bumpy = hill((z) => ramp(-15)(z) + Math.sin(z * 1.2) * 0.04);
+    smooth.run(10);
+    bumpy.run(10);
+    expect(bumpy.skier.speedKmh).toBeGreaterThan(smooth.skier.speedKmh * 0.93);
+  });
+
+  it('leaves the snow over a sharp crest and lands on the far side', () => {
+    const h = hill((z) => (z > -20 ? 0 : (z + 20) * Math.tan(35 * DEG2RAD)));
+    push(h, 16, 0);
+    let air = 0;
+    h.run(4, () => (air = Math.max(air, h.skier.airTime)));
+    expect(air).toBeGreaterThan(0.3);
+    expect(h.skier.grounded).toBe(true);
+    expect(h.events.landings).toBeGreaterThan(0);
+  });
+
+  it('flying into a rising slope is a landing, not a free lift', () => {
+    const h = hill((z) => (z > -8 ? 0 : -(z + 8) * Math.tan(30 * DEG2RAD)));
+    h.skier.grounded = false;
+    h.skier.vel.set(0, 3, -16);
+    h.run(1.2);
+    expect(h.skier.grounded).toBe(true);
+    expect(h.skier.vel.length()).toBeLessThan(16);
+  });
+});
+
+describe('turning', () => {
+  it('draws wider arcs at speed and never pulls more than a skier can hold', () => {
+    const arc = (speed: number): { radius: number; g: number } => {
+      const h = hill(ramp(0));
+      push(h, speed, 0);
+      h.input.keys.add('KeyA');
+      h.run(0.6);
+      const yaw = h.skier.skiYaw;
+      h.run(0.1);
+      const rate = Math.abs(h.skier.skiYaw - yaw) / 0.1;
+      const v = h.skier.vel.length();
+      return { radius: v / rate, g: (v * rate) / 9.81 };
+    };
+    const slow = arc(9);
+    const fast = arc(24);
+    expect(fast.radius).toBeGreaterThan(slow.radius * 2);
+    expect(fast.g).toBeLessThan(2.3);
+  });
+});
+
+describe('getting unstuck', () => {
+  it('turns round quickly from a standstill on a climb', () => {
+    const h = hill(ramp(8));
+    h.input.keys.add('KeyA');
+    h.run(3);
+    expect(Math.abs(h.skier.skiYaw)).toBeGreaterThan(1.4);
+  });
+
+  it('slides along the edge of the map and warns once', () => {
+    const h = hill(ramp(0));
+    h.skier.pos.set(BOUND - 3, 0, 0);
+    h.skier.skiYaw = -Math.PI / 4;
+    h.skier.vel.set(10, 0, -10);
+    h.run(1.5);
+    expect(h.skier.pos.x).toBeLessThanOrEqual(BOUND);
+    expect(h.skier.speedKmh).toBeGreaterThan(10);
+    expect(h.events.boundary).toBe(1);
+  });
+});

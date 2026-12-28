@@ -1,0 +1,235 @@
+import { IS_MOBILE } from '../core/env';
+import { approach, clamp } from '../core/math';
+import type { SkierState } from '../skier/state';
+import { SURFACE_PHYSICS } from '../skier/surfaces';
+import type { SnowChunks, SnowSpray } from './particles';
+import type { TrackField, TrenchPoint } from './trackField';
+
+export const SKI_STANCE = 0.155;
+export const SKI_TAIL = 0.86;
+export const SKI_TIP = 0.92;
+const SKI_HALF_WIDTH = 0.082;
+const SAMPLE_DISTANCE = 0.3;
+
+/** Extra yaw of the skis while braking sideways. */
+export const brakeTwist = (s: SkierState): number => s.brakeAmt * (s.edgeAngle >= 0 ? 1.05 : -1.05);
+
+/** Turns skier motion into trenches, spray and clods. */
+export class SnowFx {
+  /** Current sink depth in metres, smoothed over surface changes. */
+  sink = 0.1;
+  private prev: [TrenchPoint, TrenchPoint] | null = null;
+  private prevTime = 0;
+  private lastX = 0;
+  private lastZ = 0;
+
+  constructor(
+    private readonly skier: SkierState,
+    readonly tracks: TrackField,
+    readonly spray: SnowSpray,
+    readonly chunks: SnowChunks,
+  ) {}
+
+  reset(): void {
+    this.prev = null;
+    this.tracks.clear();
+    this.sink = SURFACE_PHYSICS[this.skier.surface].sink;
+  }
+
+  update(dt: number, now: number): void {
+    const s = this.skier;
+    const surf = SURFACE_PHYSICS[s.surface];
+    if (!s.grounded) {
+      this.prev = null;
+      this.updateLive(0, now);
+      return;
+    }
+    this.sink = approach(this.sink, surf.sink * (1 - 0.35 * s.floatAmt), dt * 9);
+    this.updateLive(this.sink, now);
+
+    const speed = Math.hypot(s.vel.x, s.vel.z);
+    if (surf.sink > 0 && speed > 0.3) this.updateTrench(speed, now);
+    else this.prev = null;
+    if (speed > 2.5) this.throwSnow(dt, speed);
+  }
+
+  private updateLive(sink: number, now: number): void {
+    const s = this.skier;
+    const yaw = s.skiYaw + brakeTwist(s);
+    const fx = -Math.sin(yaw);
+    const fz = -Math.cos(yaw);
+    const rx = -fz;
+    const rz = fx;
+    for (const ski of [0, 1] as const) {
+      const side = ski === 0 ? -SKI_STANCE : SKI_STANCE;
+      const cx = s.pos.x + rx * side;
+      const cz = s.pos.z + rz * side;
+      const point = (along: number, depth: number): TrenchPoint => ({
+        x: cx + fx * along, z: cz + fz * along, rx, rz, halfWidth: SKI_HALF_WIDTH, depth,
+        bermL: sink * 0.16, bermR: sink * 0.16, tilt: 0, churn: 0.3,
+      });
+      this.tracks.setLive(ski, point(-SKI_TAIL, sink), point(SKI_TIP + 0.04, sink * 0.9), now);
+    }
+  }
+
+  private updateTrench(speed: number, now: number): void {
+    const s = this.skier;
+    if (this.prev && Math.hypot(s.pos.x - this.lastX, s.pos.z - this.lastZ) < SAMPLE_DISTANCE) return;
+    const surf = SURFACE_PHYSICS[s.surface];
+    const mx = s.vel.x / speed;
+    const mz = s.vel.z / speed;
+    const yaw = s.skiYaw + brakeTwist(s);
+    const fx = -Math.sin(yaw);
+    const fz = -Math.cos(yaw);
+    // Share of the ski length that sweeps sideways through the snow.
+    const slip = Math.min(1, Math.abs(mx * fz - mz * fx));
+    const edge = Math.sin(s.edgeAngle);
+    const bite = Math.abs(edge) * clamp(speed / 14, 0, 1);
+    const halfWidth = SKI_HALF_WIDTH + slip * 0.62 + bite * 0.045;
+    const depth = (this.sink * (1 + 0.55 * bite)) / (1 + slip * 0.9);
+    const rim = this.sink * (0.2 + 0.25 * bite + 0.55 * slip);
+    const thrown = surf.sink * bite * 0.75;
+    const pts = ([-SKI_STANCE, SKI_STANCE] as const).map(
+      (side): TrenchPoint => ({
+        x: s.pos.x - fz * side, z: s.pos.z + fx * side, rx: -mz, rz: mx, halfWidth, depth,
+        // Snow is thrown to the outside of the turn (edge > 0 turns left).
+        bermL: rim + (edge < 0 ? thrown : 0), bermR: rim + (edge > 0 ? thrown : 0),
+        tilt: -edge, churn: surf.churn * clamp(0.3 + bite * 0.6 + slip, 0, 1),
+      }),
+    ) as [TrenchPoint, TrenchPoint];
+    if (this.prev) {
+      this.tracks.addSegment(this.prev[0], pts[0], this.prevTime, now);
+      this.tracks.addSegment(this.prev[1], pts[1], this.prevTime, now);
+    }
+    this.prev = pts;
+    this.prevTime = now;
+    this.lastX = s.pos.x;
+    this.lastZ = s.pos.z;
+  }
+
+  private throwSnow(dt: number, speed: number): void {
+    const s = this.skier;
+    const surf = SURFACE_PHYSICS[s.surface];
+    const { spray, chunks } = this;
+    const yaw = s.skiYaw + brakeTwist(s);
+    const fx = -Math.sin(yaw);
+    const fz = -Math.cos(yaw);
+    const rx = -fz;
+    const rz = fx;
+    const { x: px, y, z: pz } = s.pos;
+    const { vel } = s;
+    const frames = dt * 60;
+    const often = (n: number): number => Math.floor(n * frames + Math.random());
+    const budget = IS_MOBILE ? 0.42 : 1;
+    const color = surf.sprayColor;
+    // Hard snow makes little dust, but an edge still planes plenty of ice crystals off it.
+    const dust = Math.max(0.6, surf.sprayScale) * budget * (surf.sink > 0 ? 1 : 0.3);
+    const grit = surf.sink > 0 ? Math.max(0.75, surf.sprayScale) * budget : 0;
+    const run = clamp((speed - 3) / 18, 0, 1);
+
+    for (const ski of [-SKI_STANCE, SKI_STANCE]) {
+      // Fine smoke dragged along behind the tails.
+      spray.emit(
+        px - fx * 0.8 + rx * ski, y, pz - fz * 0.8 + rz * ski, [vel.x * 0.4, vel.y * 0.4, vel.z * 0.4], [0, 1 + run * 1.4, 0], often(run * dust * 0.9),
+        { color, sizeMin: 0.16, sizeMax: 0.42, lifeMin: 0.6, lifeMax: 1.5, alpha: 0.2, jitter: 1.0 },
+      );
+      // The tips part the snow: a low bow wave that curls outwards and is overrun.
+      const wave = run * (0.35 + this.sink * 6);
+      const wing = Math.sign(ski) * (0.5 + run * 1.1);
+      const tip = 0.35 + Math.random() * 0.5;
+      const bx = px + fx * tip + rx * ski * 1.3;
+      const bz = pz + fz * tip + rz * ski * 1.3;
+      const carry = [vel.x * 0.8, vel.y * 0.8, vel.z * 0.8] as const;
+      spray.emit(bx, y, bz, carry, [rx * wing, 1.1 + run * 1.5, rz * wing], often(wave * grit * 26), {
+        color, sizeMin: 0.0015, sizeMax: 0.009, lifeMin: 0.25, lifeMax: 0.6, alpha: 0.9, spread: 0.16, jitter: 1.1,
+      });
+      spray.emit(bx, y, bz, carry, [rx * wing, 0.5 + run * 0.7, rz * wing], often(wave * dust * 0.5), {
+        color, sizeMin: 0.1, sizeMax: 0.24, lifeMin: 0.25, lifeMax: 0.6, alpha: 0.13, spread: 0.16, jitter: 0.6,
+      });
+    }
+
+    // Sheets peeled off the edges while carving or skidding.
+    const burst = Math.min(1.6, s.carveIntensity * 0.95 + s.skidIntensity * 1.4 + s.brakeAmt * run);
+    if (burst < 0.12) return;
+    const out = Math.abs(s.edgeAngle) > 0.05 ? Math.sign(s.edgeAngle) : 1;
+    const side = 1.6 + speed * 0.2;
+    const lift = 1.7 + burst * 1.6 + speed * 0.06;
+    // A carve leaves its snow behind; skis thrown sideways plough it along and ahead.
+    const slip = clamp(s.skidIntensity + s.brakeAmt, 0, 1);
+    for (const ski of [-SKI_STANCE, SKI_STANCE]) {
+      for (let n = 0; n < 3; n++) {
+        const along = Math.random() * 1.65 - 0.75;
+        const x = px + fx * along + rx * (ski + out * 0.08);
+        const z = pz + fz * along + rz * (ski + out * 0.08);
+        const hold = 0.72 + 0.26 * slip + Math.random() * 0.12;
+        const carry = [vel.x * hold, vel.y * hold, vel.z * hold] as const;
+        spray.emit(x, y, z, carry, [rx * out * side, lift, rz * out * side], often(burst * grit * 52), {
+          color, sizeMin: 0.0015, sizeMax: 0.009, lifeMin: 0.35, lifeMax: 1.0, alpha: 0.95, spread: 0.14, jitter: 1.3,
+        });
+        spray.emit(x, y, z, carry, [rx * out * side * 0.75, lift * 0.75, rz * out * side * 0.75], often(burst * dust * 2.6), {
+          color, sizeMin: 0.14, sizeMax: 0.5, lifeMin: 0.45, lifeMax: 1.25, alpha: 0.42, spread: 0.2, jitter: 0.9,
+        });
+        if (surf.churn > 0.2 && Math.random() < burst * 0.3 * frames) {
+          chunks.emit(
+            x, y + 0.03, z, vel.x * 0.6 + rx * out * side * 0.5, 0.5 + burst * 0.5, vel.z * 0.6 + rz * out * side * 0.5, s.surface === 'crust' ? 0.026 : 0.017,
+          );
+        }
+      }
+    }
+  }
+
+  land(impact: number): void {
+    const s = this.skier;
+    const surf = SURFACE_PHYSICS[s.surface];
+    const power = clamp(impact / 9, 0.3, 1.4) * Math.max(0.5, surf.sprayScale);
+    const carry = [s.vel.x * 0.85, 0, s.vel.z * 0.85] as const;
+    const { x, y, z } = s.pos;
+    this.spray.emit(x, y, z, carry, [0, 2.4 * power, 0], Math.round((IS_MOBILE ? 22 : 50) * power), {
+      color: surf.sprayColor, sizeMin: 0.2, sizeMax: 0.6, lifeMin: 0.5, lifeMax: 1.4, alpha: 0.3, spread: 1.2, jitter: 4.6,
+    });
+    this.spray.emit(x, y, z, carry, [0, 4.2 * power, 0], Math.round((IS_MOBILE ? 900 : 2400) * power), {
+      color: surf.sprayColor, sizeMin: 0.0015, sizeMax: 0.012, lifeMin: 0.4, lifeMax: 1.1, alpha: 0.95, spread: 1.2, jitter: 5.5,
+    });
+    if (surf.churn > 0.2) {
+      for (let i = 0; i < 14; i++) {
+        const a = Math.random() * Math.PI * 2;
+        this.chunks.emit(
+          x + Math.cos(a) * 0.3, y + 0.05, z + Math.sin(a) * 0.3, Math.cos(a) * 1.8 + s.vel.x * 0.4, 1.4, Math.sin(a) * 1.8 + s.vel.z * 0.4, 0.034,
+        );
+      }
+    }
+  }
+
+  /** Diamond dust hanging in the cold air; dense snowfall in a storm. */
+  ambient(x: number, y: number, z: number, yaw: number, storm: number, dt: number): void {
+    const budget = IS_MOBILE ? 1 : 2.2;
+    const flake = storm > 0.5;
+    const look = {
+      color: 0xf4f8ff, sizeMin: flake ? 0.008 : 0.002, sizeMax: flake ? 0.026 : 0.006, lifeMin: 0.9, lifeMax: 1.9, alpha: 0.9, spread: 1.5, jitter: 0.6,
+    };
+    const v = this.skier.vel;
+    for (let i = Math.floor((3 + storm * 42) * budget * dt * 60 + Math.random()); i > 0; i--) {
+      const d = 1.2 + Math.random() ** 1.5 * 13;
+      const a = yaw + (Math.random() - 0.5) * 1.3;
+      // Where the skier will be while the flake lives, or a fast run would outpace the snowfall.
+      const lead = Math.random() * 1.3;
+      this.spray.emit(
+        x - Math.sin(a) * d + v.x * lead, y + (Math.random() - 0.3) * (1 + d * 0.45) + v.y * lead, z - Math.cos(a) * d + v.z * lead,
+        [0.7 + storm * 5, 0.5 - storm, -0.4 - storm * 2], [0, 0, 0], 1, look,
+      );
+    }
+    // Spawned in the path of travel, low enough to stream past on both sides: the strongest cue for speed.
+    const rush = clamp((this.skier.speedKmh - 12) / 70, 0, 1) * 6 * budget;
+    const speed = Math.hypot(v.x, v.z) || 1;
+    const fx = v.x / speed;
+    const fz = v.z / speed;
+    for (let i = Math.floor(rush * dt * 60 + Math.random()); i > 0; i--) {
+      const ahead = 6 + Math.random() * 16;
+      const side = (Math.random() - 0.5) * 9;
+      this.spray.emit(
+        x + fx * ahead - fz * side, y + (v.y / speed) * ahead + Math.random() * 2.6 - 1.5, z + fz * ahead + fx * side,
+        [0.6, 0.6, -0.4], [0, 0, 0], 1, look,
+      );
+    }
+  }
+}

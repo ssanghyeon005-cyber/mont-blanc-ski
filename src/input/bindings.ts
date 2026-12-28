@@ -1,0 +1,337 @@
+import { IS_MOBILE } from '../core/env';
+import { clamp } from '../core/math';
+import { isQualityId, type QualityId } from '../render/quality';
+import type { SkierState } from '../skier/state';
+import { dom, showToast } from '../ui/dom';
+import { defaultSettings, type Settings } from '../ui/settings';
+import { Gyro, type GyroResult } from './gyro';
+import type { InputState } from './input';
+
+export interface GameActions {
+  start(): void;
+  spawn(zone: number): void;
+  toggleSwitch(): void;
+  cycleLighting(): void;
+  cycleCamera(): void;
+  cycleHud(): void;
+  setQuality(q: QualityId): void;
+  resize(): void;
+}
+
+export function bindControls(input: InputState, skier: SkierState, settings: Settings, game: GameActions): void {
+  bindKeyboard(input, skier, settings, game);
+  bindMouse(input, skier, game);
+  bindTouch(input, skier, game);
+  bindHudButtons(skier, settings, game);
+  bindSettings(input, settings, game);
+  bindGyro(input, game);
+  bindGamepadStatus();
+  window.addEventListener('resize', () => game.resize());
+}
+
+const centerHead = (input: InputState): void => {
+  input.centerHeadRequested = true;
+  showToast('HEAD-LOOK CENTERED');
+};
+
+function toggleMute(settings: Settings): void {
+  settings.muted = !settings.muted;
+  dom.btnSound.classList.toggle('muted', settings.muted);
+  dom.btnSound.textContent = settings.muted ? 'MUTED' : 'AUDIO';
+  showToast(settings.muted ? 'AUDIO MUTED' : 'AUDIO READY');
+}
+
+function requestLookLock(): void {
+  if (IS_MOBILE || document.pointerLockElement === dom.canvas) return;
+  // Rejects when unavailable (iframes) or pressed too soon after Esc; mouse-move look still works.
+  void Promise.resolve(dom.canvas.requestPointerLock?.()).catch(() => undefined);
+}
+
+function bindKeyboard(input: InputState, skier: SkierState, settings: Settings, game: GameActions): void {
+  const actions: Record<string, () => void> = {
+    KeyL: () => centerHead(input),
+    KeyX: () => game.toggleSwitch(),
+    KeyQ: () => (input.poleLeftPulse = true),
+    KeyE: () => (input.poleRightPulse = true),
+    KeyR: () => game.spawn(skier.zoneIndex),
+    KeyC: () => game.cycleCamera(),
+    KeyT: () => game.cycleLighting(),
+    KeyM: () => toggleMute(settings),
+    KeyO: () => dom.settingsPanel.classList.toggle('open'),
+    KeyH: () => game.cycleHud(),
+    Escape: () => dom.settingsPanel.classList.remove('open'),
+  };
+  for (let i = 1; i <= 6; i++) actions[`Digit${i}`] = () => game.spawn(i - 1);
+
+  window.addEventListener('keydown', (e) => {
+    if (e.code === 'Space') e.preventDefault();
+    input.keys.add(e.code);
+    if (!e.repeat) actions[e.code]?.();
+  });
+  window.addEventListener('keyup', (e) => {
+    if (e.code === 'Space' && input.keys.has('Space')) input.popReleased = true;
+    input.keys.delete(e.code);
+  });
+  window.addEventListener('blur', () => input.releaseAll());
+}
+
+function bindMouse(input: InputState, skier: SkierState, game: GameActions): void {
+  dom.canvas.addEventListener('mousedown', (e) => {
+    if (e.button === 1) {
+      e.preventDefault();
+      centerHead(input);
+    } else if (e.button === 0) {
+      game.start();
+      dom.settingsPanel.classList.remove('open');
+      requestLookLock();
+    }
+  });
+  dom.startOverlay.addEventListener('click', () => {
+    game.start();
+    requestLookLock();
+  });
+  document.addEventListener('pointerlockchange', () => {
+    input.pointerLocked = document.pointerLockElement === dom.canvas;
+    dom.lockHint.classList.toggle('locked', input.pointerLocked);
+    dom.lockHint.textContent = input.pointerLocked
+      ? 'FREE HEAD-LOOK LOCKED · ESC CURSOR · L CENTER'
+      : 'MOVE MOUSE TO LOOK AROUND · CLICK SNOW TO LOCK VIEW';
+  });
+
+  let last: { x: number; y: number } | null = null;
+  window.addEventListener('mousemove', (e) => {
+    if (input.pointerLocked) {
+      input.lookDeltaX += e.movementX;
+      input.lookDeltaY += e.movementY;
+    } else if (skier.started && !IS_MOBILE && !dom.settingsPanel.classList.contains('open')) {
+      if (last) {
+        input.lookDeltaX += clamp(e.clientX - last.x, -40, 40) * 0.42;
+        input.lookDeltaY += clamp(e.clientY - last.y, -40, 40) * 0.42;
+      }
+      last = { x: e.clientX, y: e.clientY };
+    }
+  });
+}
+
+function bindTouch(input: InputState, skier: SkierState, game: GameActions): void {
+  interface TouchRecord { role: 'move' | 'look'; startX: number; startY: number; lastX: number; lastY: number }
+  const active = new Map<number, TouchRecord>();
+  let lastRightTap = 0;
+  const opts = { passive: false } as const;
+
+  dom.canvas.addEventListener('touchstart', (e) => {
+    if (!skier.started) return;
+    e.preventDefault();
+    for (const t of e.changedTouches) {
+      const role = t.clientX < window.innerWidth * 0.5 ? 'move' : 'look';
+      active.set(t.identifier, { role, startX: t.clientX, startY: t.clientY, lastX: t.clientX, lastY: t.clientY });
+      if (role === 'look') {
+        const now = performance.now();
+        if (now - lastRightTap < 280) centerHead(input);
+        lastRightTap = now;
+      }
+    }
+  }, opts);
+
+  dom.canvas.addEventListener('touchmove', (e) => {
+    if (!skier.started) return;
+    e.preventDefault();
+    for (const t of e.changedTouches) {
+      const rec = active.get(t.identifier);
+      if (!rec) continue;
+      if (rec.role === 'move') {
+        const dx = t.clientX - rec.startX;
+        const dy = t.clientY - rec.startY;
+        input.touchSteer = Math.abs(dx) < 8 ? 0 : clamp(-(dx - Math.sign(dx) * 8) / 72, -1, 1);
+        input.touchTuck = clamp((-dy - 22) / 62, 0, 1);
+        input.touchFloat = clamp((dy - 24) / 48, 0, 1);
+        input.touchBrake = clamp((dy - 76) / 52, 0, 1);
+      } else {
+        input.lookDeltaX += (t.clientX - rec.lastX) * 1.65;
+        input.lookDeltaY += (t.clientY - rec.lastY) * 1.65;
+      }
+      rec.lastX = t.clientX;
+      rec.lastY = t.clientY;
+    }
+  }, opts);
+
+  const end = (e: TouchEvent): void => {
+    for (const t of e.changedTouches) {
+      if (active.get(t.identifier)?.role === 'move') input.releaseTouchStick();
+      active.delete(t.identifier);
+    }
+  };
+  dom.canvas.addEventListener('touchend', end, opts);
+  dom.canvas.addEventListener('touchcancel', end, opts);
+
+  const hold = (btn: HTMLElement, down: () => void, up: () => void): void => {
+    const release = (e: Event): void => {
+      e.preventDefault();
+      e.stopPropagation();
+      up();
+      btn.classList.remove('active');
+    };
+    btn.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      game.start();
+      down();
+      btn.classList.add('active');
+    });
+    for (const type of ['pointerup', 'pointercancel', 'pointerleave']) btn.addEventListener(type, release);
+  };
+  hold(dom.btnTouchPole, () => {
+    input.touchPoleHeld = true;
+    input.touchPolePulse = true;
+  }, () => (input.touchPoleHeld = false));
+  hold(dom.btnTouchPop, () => (input.touchPopHeld = true), () => {
+    if (input.touchPopHeld) input.popReleased = true;
+    input.touchPopHeld = false;
+  });
+  dom.btnTouchSwitch.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    game.start();
+    game.toggleSwitch();
+  });
+}
+
+function bindHudButtons(skier: SkierState, settings: Settings, game: GameActions): void {
+  dom.zonePill.addEventListener('click', () => dom.topLeft.classList.toggle('open'));
+  dom.btnLight.addEventListener('click', () => game.cycleLighting());
+  dom.btnCam.addEventListener('click', () => game.cycleCamera());
+  dom.btnReset.addEventListener('click', () => game.spawn(skier.zoneIndex));
+  dom.btnSound.addEventListener('click', () => toggleMute(settings));
+  dom.btnHelp.addEventListener('click', () => dom.controlsHint.classList.toggle('collapsed'));
+  dom.btnSettings.addEventListener('click', () => dom.settingsPanel.classList.toggle('open'));
+  dom.btnSettingsClose.addEventListener('click', () => dom.settingsPanel.classList.remove('open'));
+}
+
+function bindSettings(input: InputState, settings: Settings, game: GameActions): void {
+  /** Write every control from `settings`, so the panel can never disagree with the game. */
+  const sync = (): void => {
+    const toggle = (el: HTMLElement, on: boolean, yes = 'ON', no = 'OFF'): void => {
+      el.classList.toggle('on', on);
+      el.textContent = on ? yes : no;
+    };
+    dom.setVolSlider.value = String(Math.round(settings.volume * 100));
+    dom.setVolVal.textContent = `${dom.setVolSlider.value}%`;
+    dom.setSensSlider.value = String(Math.round(settings.lookSens * 100));
+    dom.setSensVal.textContent = `${settings.lookSens.toFixed(1)}×`;
+    dom.setTiltSlider.value = String(Math.round(settings.tiltSens * 100));
+    dom.setTiltVal.textContent = `${settings.tiltSens.toFixed(1)}×`;
+    input.tilt.sensitivity = settings.tiltSens;
+    toggle(dom.setInvertY, settings.invertY);
+    toggle(dom.setMotionBlur, settings.motionBlur);
+    toggle(dom.setSmoothCarve, settings.smoothCarve, 'SMOOTH', 'DIRECT');
+    toggle(dom.setAvalanches, settings.avalanches);
+    toggle(dom.btnAvyToggle, settings.avalanches, 'AVY: ON', 'AVY: OFF');
+    dom.btnAvyToggle.classList.toggle('off', !settings.avalanches);
+  };
+  const flip = (el: HTMLElement, key: 'invertY' | 'motionBlur' | 'smoothCarve' | 'avalanches'): void => {
+    el.addEventListener('click', () => {
+      settings[key] = !settings[key];
+      sync();
+    });
+  };
+  flip(dom.setInvertY, 'invertY');
+  flip(dom.setMotionBlur, 'motionBlur');
+  flip(dom.setSmoothCarve, 'smoothCarve');
+  flip(dom.setAvalanches, 'avalanches');
+  flip(dom.btnAvyToggle, 'avalanches');
+  dom.setVolSlider.addEventListener('input', () => {
+    settings.volume = Number(dom.setVolSlider.value) / 100;
+    sync();
+  });
+  dom.setSensSlider.addEventListener('input', () => {
+    settings.lookSens = Number(dom.setSensSlider.value) / 100;
+    sync();
+  });
+  dom.setTiltSlider.addEventListener('input', () => {
+    settings.tiltSens = Number(dom.setTiltSlider.value) / 100;
+    sync();
+  });
+  dom.qualGroup.addEventListener('click', (e) => {
+    const q = (e.target as HTMLElement).closest<HTMLElement>('.seg-btn')?.dataset.q;
+    if (isQualityId(q)) game.setQuality(q);
+  });
+  dom.btnSettingsReset.addEventListener('click', () => {
+    Object.assign(settings, defaultSettings());
+    sync();
+    game.setQuality('auto');
+    showToast('SETTINGS RESET');
+  });
+  sync();
+}
+
+const GYRO_NOTES: Record<Exclude<GyroResult, 'on'>, string> = {
+  denied: '동작 센서 접근이 허용되지 않았어요. 권한을 허용한 뒤 다시 눌러 주세요.',
+  unavailable: '여기서는 자이로를 쓸 수 없어요. 폰의 Safari나 Chrome에서 열어 주세요.',
+  'tap-again': '허용됐어요. 한 번 더 누르면 출발합니다.',
+};
+
+function bindGyro(input: InputState, game: GameActions): void {
+  const gyro = new Gyro(input.tilt);
+  const note = (msg: string): void => {
+    dom.startGyroNote.textContent = msg;
+    dom.startGyroNote.hidden = msg === '';
+  };
+  const sync = (): void => {
+    const on = input.tilt.enabled;
+    dom.setGyro.classList.toggle('on', on);
+    dom.setGyro.textContent = on ? 'ON' : 'OFF';
+    dom.setTiltRow.hidden = dom.btnTouchCenter.hidden = !on;
+  };
+  let busy = false;
+  const turnOn = async (): Promise<GyroResult | null> => {
+    if (busy) return null;
+    busy = true;
+    const result = await gyro.enable().finally(() => (busy = false));
+    sync();
+    note(result === 'on' ? '' : GYRO_NOTES[result]);
+    if (result === 'on') showToast('GYRO ON · LEAN TO CARVE');
+    return result;
+  };
+
+  dom.setGyroRow.hidden = true;
+  void gyro.probe((available) => {
+    dom.setGyroRow.hidden = dom.btnStartGyro.hidden = !(available && IS_MOBILE);
+    if (!IS_MOBILE) return;
+    if (!available) note(GYRO_NOTES.unavailable);
+    else if (gyro.resumed) note(GYRO_NOTES['tap-again']);
+  });
+
+  dom.btnStartGyro.addEventListener('click', (e) => {
+    e.stopPropagation(); // the overlay behind it starts the run without gyro
+    void turnOn().then((result) => {
+      if (result === 'on') game.start();
+    });
+  });
+  dom.setGyro.addEventListener('click', () => {
+    if (input.tilt.enabled) {
+      gyro.disable();
+      sync();
+      return;
+    }
+    void turnOn().then((result) => {
+      if (result && result !== 'on') showToast(GYRO_NOTES[result], 'sketchy');
+    });
+  });
+  dom.btnTouchCenter.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    input.tilt.recenter();
+    showToast('GYRO CENTERED');
+  });
+}
+
+function bindGamepadStatus(): void {
+  window.addEventListener('gamepadconnected', (e) => {
+    dom.setGamepadStatus.textContent = `GAMEPAD: ${e.gamepad.id.slice(0, 26).toUpperCase()}`;
+    dom.setGamepadStatus.classList.add('connected');
+  });
+  window.addEventListener('gamepaddisconnected', () => {
+    dom.setGamepadStatus.textContent = 'GAMEPAD: NONE DETECTED';
+    dom.setGamepadStatus.classList.remove('connected');
+  });
+}
