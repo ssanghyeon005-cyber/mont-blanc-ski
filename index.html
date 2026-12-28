@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="description" content="First-person 3D freeride ski sim on real Chamonix / Mont Blanc AWS Terrarium DEM terrain — carve deep powder, wind crust & glacial ice." />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230d1b2e'/%3E%3Cpath d='M8 49L27 17l9 14 7-10 13 28z' fill='%23dce8f7'/%3E%3Cpath d='M27 17l-5 12 5-3 4 5 5-0z' fill='%23ffffff'/%3E%3Cpath d='M8 49h48v4H8z' fill='%23e84a27'/%3E%3C/svg%3E" />
+  <title>CHAMONIX · Mont Blanc Off-Piste Freeride Simulator</title>
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="몽블랑 스키 · 폰에서 바로 타기" />
+  <meta property="og:description" content="실제 몽블랑 지형을 1인칭으로 활강하는 무료 스키 게임. 설치와 로그인 없이 터치나 기울이기로 조작합니다." />
+  <meta property="og:url" content="https://ssanghyeon005-cyber.github.io/mont-blanc-ski/" />
+  <meta property="og:image" content="https://ssanghyeon005-cyber.github.io/mont-blanc-ski/preview.jpg" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="몽블랑 스키" />
+  <meta name="theme-color" content="#0d1b2e" />
+  <script type="module" crossorigin src="./assets/index-DC-7x3TL.js"></script>
+  <link rel="stylesheet" crossorigin href="./assets/index-CvKkY6gE.css">
+</head>
+<body>
+  <main role="main" aria-label="Chamonix Ski Simulator">
+  <canvas id="viewport" aria-label="3D Chamonix alpine skiing viewport"></canvas>
+
+  <div id="loader" role="status" aria-live="polite">
+    <div class="spinner" id="loaderSpinner"></div>
+    <div class="loader-title" role="heading" aria-level="2">CHAMONIX · MONT BLANC</div>
+    <div class="loader-sub" id="loaderMsg">Three.js 엔진 및 샤모니 DEM 타일 준비 중...</div>
+    <button class="loader-retry" id="loaderRetry" type="button" onclick="location.reload()">다시 시도</button>
+  </div>
+
+  <div id="startOverlay">
+    <div class="start-card">
+      <div class="start-kicker">Chamonix · Massif du Mont-Blanc · AWS Terrarium DEM</div>
+      <h1 class="start-title">DROP IN</h1>
+      <div class="start-cta"><span class="start-cta-desktop">Click to drop in &amp; lock <strong>free head-look</strong> · <kbd>A</kbd>/<kbd>D</kbd> edge &amp; carve · <kbd>W</kbd>/<kbd>F</kbd> pole / tuck · <kbd>Q</kbd>/<kbd>E</kbd> alt-pole · <kbd>Shift</kbd> hockey-stop · <kbd>Space</kbd> pop</span><span class="start-cta-touch">Tap to drop in · Drag <strong>left</strong> to carve, tuck &amp; brake · Drag <strong>right</strong> to look around · Use <strong>POLE / SWITCH / POP</strong> buttons</span></div>
+      <button class="start-gyro" id="btnStartGyro" type="button" hidden>기울여서 조작하기 (GYRO)</button>
+      <div class="start-gyro-note" id="startGyroNote" role="status" hidden></div>
+    </div>
+  </div>
+
+  <div id="rawRecPill">
+    <span class="rec-dot"></span>
+    <span id="rawRecTime">REC 00:00</span>
+    <span class="raw-meta" id="rawRecMeta">4K · 60 · 3540m</span>
+  </div>
+
+  <div id="hud">
+    <div id="compassRibbon"></div>
+
+    <div class="top-left">
+      <div class="zone-pill">
+        <span class="rec-dot"></span>
+        <span id="zoneName">VALLÉE BLANCHE — COL DU MIDI</span>
+      </div>
+      <div id="dropMenu"></div>
+    </div>
+
+    <div class="top-right-wrap">
+      <div class="top-right">
+        <button class="hud-btn" id="btnLight" title="Cycle alpine lighting (T)"><span id="lightName">15:30 ALPINE SUN</span></button>
+        <button class="hud-btn" id="btnCam" title="Cycle Helmet / Chesty / Visor POV camera (C)"><span id="camName">HELMET POV</span></button>
+        <button class="hud-btn" id="btnReset" title="Reset to drop-in (R)">RESET</button>
+        <button class="hud-btn" id="btnSound" title="Toggle Web Audio (M)">AUDIO</button>
+        <button class="hud-btn" id="btnSettings" title="Quality, sensitivity & controls (O)">&#9881;</button>
+        <button class="hud-btn" id="btnHelp" title="Toggle controls card">?</button>
+        <div class="fps-chip" id="fpsChip"><span id="fpsVal">60</span> FPS</div>
+      </div>
+      <div class="top-right-sub">
+        <button class="hud-btn sub avy-toggle on" id="btnAvyToggle" title="Toggle avalanches on/off">AVY: ON</button>
+      </div>
+      <div id="lockHint">MOVE MOUSE TO LOOK AROUND · CLICK SNOW TO LOCK VIEW</div>
+    </div>
+
+    <div id="settingsPanel" role="region" aria-label="Simulator Settings">
+      <div class="set-hdr">
+        <span>SETTINGS · PERFORMANCE</span>
+        <button class="set-close" id="btnSettingsClose" title="Close (O / Esc)">&times;</button>
+      </div>
+      <div class="set-row">
+        <div class="set-lbl"><span>GRAPHICS QUALITY</span><span class="set-val" id="setQualLabel">AUTO</span></div>
+        <div class="seg-group" id="qualGroup">
+          <button class="seg-btn active" data-q="auto">AUTO</button>
+          <button class="seg-btn" data-q="high">HIGH</button>
+          <button class="seg-btn" data-q="med">MED</button>
+          <button class="seg-btn" data-q="low">LOW</button>
+        </div>
+        <div class="set-sub" id="setQualDetail">Adaptive DPR · Alpine Shaders</div>
+      </div>
+      <div class="set-row">
+        <div class="set-lbl"><span>AUDIO VOLUME</span><span class="set-val" id="setVolVal">100%</span></div>
+        <input type="range" class="set-slider" id="setVolSlider" aria-label="Audio volume" min="0" max="100" step="1" value="100" />
+      </div>
+      <div class="set-row">
+        <div class="set-lbl"><span>LOOK SENSITIVITY</span><span class="set-val" id="setSensVal">1.0×</span></div>
+        <input type="range" class="set-slider" id="setSensSlider" aria-label="Look sensitivity" min="40" max="220" step="5" value="100" />
+      </div>
+      <div class="set-row-inline" id="setGyroRow">
+        <span class="set-lbl">GYRO STEERING</span>
+        <button class="set-toggle" id="setGyro">OFF</button>
+      </div>
+      <div class="set-row" id="setTiltRow" hidden>
+        <div class="set-lbl"><span>GYRO SENSITIVITY</span><span class="set-val" id="setTiltVal">1.0×</span></div>
+        <input type="range" class="set-slider" id="setTiltSlider" aria-label="Gyro sensitivity" min="50" max="200" step="5" value="100" />
+      </div>
+      <div class="set-row-inline">
+        <span class="set-lbl">INVERT LOOK Y</span>
+        <button class="set-toggle" id="setInvertY">OFF</button>
+      </div>
+      <div class="set-row-inline">
+        <span class="set-lbl">MOTION BLUR</span>
+        <button class="set-toggle on" id="setMotionBlur">ON</button>
+      </div>
+      <div class="set-row-inline">
+        <span class="set-lbl">KEYBOARD CARVE</span>
+        <button class="set-toggle" id="setSmoothCarve">DIRECT</button>
+      </div>
+      <div class="set-row-inline">
+        <span class="set-lbl">AVALANCHES</span>
+        <button class="set-toggle on" id="setAvalanches">ON</button>
+      </div>
+      <div class="set-gp" id="setGamepadStatus">GAMEPAD: NONE DETECTED</div>
+      <div class="set-foot">
+        <span><kbd>O</kbd> toggle · Touch &amp; Gamepad ready</span>
+        <button class="set-reset" id="btnSettingsReset">RESET</button>
+      </div>
+    </div>
+
+    <div id="airBadge">AIR 0.0s</div>
+    <div id="popBar"><div id="popFill"></div></div>
+    <div id="trickToast" role="status" aria-live="polite"></div>
+
+    <div class="telemetry">
+      <div class="spd-box">
+        <span id="speedVal">00</span>
+        <span class="spd-unit">KM/H</span>
+      </div>
+      <div class="meta-grid">
+        <div class="stat"><span class="stat-k">ALT</span><span class="stat-v" id="altVal">3540</span></div>
+        <div class="stat"><span class="stat-k">SLOPE</span><span class="stat-v" id="slopeVal">23°</span></div>
+        <div class="stat"><span class="stat-k">EDGE</span><span class="stat-v" id="edgeVal">FLAT</span></div>
+        <div class="stat"><span class="stat-k">DROP</span><span class="stat-v" id="dropVal">0m</span></div>
+      </div>
+      <div class="fall-dial" title="Fall line direction relative to skis (up = straight downhill)">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <line x1="10" y1="6" x2="10" y2="18" stroke="rgba(255,255,255,0.38)" stroke-width="1.4" stroke-linecap="round"/>
+          <line x1="14" y1="6" x2="14" y2="18" stroke="rgba(255,255,255,0.38)" stroke-width="1.4" stroke-linecap="round"/>
+          <g id="fallArrowGroup">
+            <line x1="12" y1="18" x2="12" y2="5" stroke="#56c2ff" stroke-width="1.8" stroke-linecap="round"/>
+            <polygon points="12,3 9.2,7.6 14.8,7.6" fill="#56c2ff"/>
+          </g>
+        </svg>
+      </div>
+      <div class="chip-row">
+        <div id="surfaceChip" data-surf="powder">COLD POWDER</div>
+        <div id="stanceChip" data-mode="GLIDE">GLIDE</div>
+        <div id="switchChip">SWITCH</div>
+      </div>
+    </div>
+
+    <div id="controlsHint">
+      <div><strong>LOOK:</strong> Move Mouse · Click Snow = Lock · <kbd>L</kbd>/MMB Center · <kbd>Esc</kbd> Cursor</div>
+      <div><strong>SKI:</strong> <kbd>A</kbd>/<kbd>D</kbd> Edge/Carve · <kbd>W</kbd>/<kbd>F</kbd> Pole/Tuck · <kbd>Q</kbd>/<kbd>E</kbd> Alt-Pole · <kbd>S</kbd> Float · <kbd>Shift</kbd> Stop · <kbd>Space</kbd> Pop</div>
+      <div><strong>WORLD:</strong> <kbd>X</kbd> Switch · <kbd>1</kbd>-<kbd>6</kbd> Drop Lines · <kbd>C</kbd> Cam · <kbd>T</kbd> Light · <kbd>R</kbd> Reset · <kbd>M</kbd> Mute · <kbd>H</kbd> HUD · <kbd>O</kbd> Settings</div>
+    </div>
+    <div id="touchControls" role="group" aria-label="Touch Controls">
+      <button class="touch-btn" id="btnTouchCenter" type="button" aria-label="Make this phone position neutral" hidden>CENTER</button>
+      <button class="touch-btn" id="btnTouchPole" type="button" aria-label="Pole push">POLE</button>
+      <button class="touch-btn" id="btnTouchSwitch" type="button" aria-label="Toggle switch stance">SWITCH</button>
+      <button class="touch-btn" id="btnTouchPop" type="button" aria-label="Jump pop">POP</button>
+    </div>
+  </div>
+  </main>
+  <footer id="demAttr" role="contentinfo" aria-label="Terrain Data Attribution">Loading Chamonix / Mont Blanc Elevation Data...</footer>
+
+  <!-- Mobile & WebView Boot Watchdog (no importmap required) -->
+  <script>
+    window.__skiAppReady = false;
+    window.__showBootError = function (msg) {
+      var el = document.getElementById('loaderMsg');
+      var sp = document.getElementById('loaderSpinner');
+      var retry = document.getElementById('loaderRetry');
+      if (el) el.textContent = '초기화 오류: ' + msg;
+      if (sp) sp.style.display = 'none';
+      if (retry) retry.classList.add('show');
+    };
+    window.addEventListener('error', function (e) {
+      if (!window.__skiAppReady) window.__showBootError(e.message || '스크립트 로드 실패');
+    });
+    window.addEventListener('unhandledrejection', function (e) {
+      if (!window.__skiAppReady) {
+        var r = e.reason;
+        window.__showBootError((r && r.message) ? r.message : String(r || '비동기 초기화 실패'));
+      }
+    });
+    setTimeout(function () {
+      if (!window.__skiAppReady) {
+        window.__showBootError('로딩 시간 초과 — 네트워크 상태 또는 브라우저 WebGL 지원을 확인해 주세요.');
+      }
+    }, 60000);
+  </script>
+
+</body>
+</html>
