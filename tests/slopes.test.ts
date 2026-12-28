@@ -130,6 +130,48 @@ describe('uphill and downhill', () => {
     expect(h.events.landings).toBeGreaterThan(0);
   });
 
+  it('a fall onto a steep slope carries its speed on down the hill', () => {
+    const h = hill(ramp(-38));
+    h.skier.pos.y += 60;
+    h.skier.grounded = false;
+    h.skier.vel.set(0, 0, -12);
+    let landed = 0;
+    let before = 0;
+    let after = 0;
+    let later = 0;
+    h.run(8, () => {
+      if (!landed && h.skier.grounded) after = h.skier.speedKmh;
+      if (h.skier.grounded) landed++;
+      else if (!landed) before = h.skier.speedKmh;
+      if (landed === 80) later = h.skier.speedKmh;
+    });
+    expect(before).toBeGreaterThan(90);
+    expect(after).toBeGreaterThan(before * 0.9);
+    expect(later).toBeGreaterThan(before * 0.85);
+  });
+
+  it('a crooked landing swings straight and keeps going, unless the player brakes', () => {
+    const ride = (key: string): { speed: number; kept: number; aligned: number } => {
+      const h = hill(ramp(-35));
+      h.skier.pos.y += 40;
+      h.skier.grounded = false;
+      h.skier.skiYaw = 1.2;
+      h.skier.vel.set(0, 0, -14);
+      let before = 0;
+      for (let i = 0; i < 800 && !h.skier.grounded; i++) {
+        before = h.skier.vel.length();
+        h.run(1 / 80);
+      }
+      if (key) h.input.keys.add(key);
+      h.run(2);
+      return { speed: h.skier.vel.length(), kept: h.skier.vel.length() / before, aligned: h.skier.vFwd / h.skier.vel.length() };
+    };
+    const free = ride('');
+    expect(free.kept).toBeGreaterThan(0.75);
+    expect(free.aligned).toBeGreaterThan(0.95);
+    expect(ride('ShiftLeft').speed).toBeLessThan(free.speed * 0.5);
+  });
+
   it('flying into a rising slope is a landing, not a free lift', () => {
     const h = hill((z) => (z > -8 ? 0 : -(z + 8) * Math.tan(30 * DEG2RAD)));
     h.skier.grounded = false;

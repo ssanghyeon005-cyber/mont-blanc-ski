@@ -17,6 +17,8 @@ export class CameraRig {
   private slopePitch = -0.18;
   /** 0 on the snow, 1 once a real fall is under way: hops off rollers barely count. */
   private flight = 0;
+  /** Landing jolt as the head feels it: the legs take the sharp edge off. */
+  private jolt = 0;
   private chatter = 0;
   /** Legs soak up small bumps: the camera follows them with a delay. */
   private legs = 0;
@@ -42,6 +44,7 @@ export class CameraRig {
     this.legs = 0;
     this.lastBump = null;
     this.flight = 0;
+    this.jolt = 0;
   }
 
   update(dt: number, elapsed: number, storm: number, sink: number): void {
@@ -66,7 +69,8 @@ export class CameraRig {
     const falling = s.grounded ? 0 : smoothstep(0.25, 1.4, s.airTime);
     this.flight = approach(this.flight, falling, dt * (s.grounded ? 7 : 4));
     // On the snow the widening is spent by 120 km/h; a long fall goes on to twice that.
-    const plunge = this.flight * clamp((s.speedKmh - 70) / 150, 0, 1);
+    // Landing at speed must not look like braking, so most of it stays on the snow too.
+    const plunge = Math.max(this.flight * clamp((s.speedKmh - 70) / 150, 0, 1), 0.75 * clamp((s.speedKmh - 110) / 130, 0, 1));
 
     this.eye = approach(
       this.eye,
@@ -82,7 +86,7 @@ export class CameraRig {
     this.chatter += dt * (16 + speed * 1.35);
     const c = this.chatter;
     const shake = s.grounded
-      ? Math.min(0.04, Math.pow(speed / 28, 1.32) * 0.017 * surf.chatter * (1 + s.skidIntensity * 0.85 + s.carveIntensity * 0.45))
+      ? Math.min(0.03, Math.pow(speed / 28, 1.32) * 0.017 * surf.chatter * (1 + s.skidIntensity * 0.85 + s.carveIntensity * 0.45))
       : 0;
     const buffet = Math.max(0, speedNorm - 0.35) * 0.012 * (1 + storm * 0.6);
     // Air tearing at the body: quick and irregular, growing with the square of the speed like the drag itself.
@@ -90,7 +94,8 @@ export class CameraRig {
     const flutter = (f: number, o: number): number => Math.sin(elapsed * f + o) * 0.6 + Math.sin(elapsed * f * 1.73 + o * 2.1) * 0.4;
     const shakeY = (Math.sin(c) * 0.65 + Math.sin(c * 2.17 + 1.3) * 0.35) * shake + Math.sin(elapsed * 9.5) * buffet + flutter(41, 0.4) * tear * 0.011;
     const shakeX = Math.cos(c * 1.43) * shake * 0.55;
-    const shakePitch = Math.sin(c * 0.92) * shake * 0.65 - s.landingThump * 0.065 + flutter(33, 1.9) * tear * 0.0045;
+    this.jolt = approach(this.jolt, s.landingThump, dt * 18);
+    const shakePitch = Math.sin(c * 0.92) * shake * 0.65 - this.jolt * 0.065 + flutter(33, 1.9) * tear * 0.0045;
     const shakeRoll = Math.cos(c * 0.78) * shake * 0.82 + Math.sin(elapsed * 7.2) * buffet * 0.8 + flutter(13, 3.1) * tear * 0.011;
 
     const fx = -Math.sin(s.skiYaw);

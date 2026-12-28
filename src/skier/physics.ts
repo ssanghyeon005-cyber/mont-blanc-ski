@@ -21,6 +21,10 @@ const CLIMB_MAX = 0.56;
 /** Sideways pull a skier can hold on a full edge, in g: more grip, tighter turns. */
 const TURN_G = 0.9;
 const TURN_G_GRIP = 1.2;
+/** Above this speed (m/s) skis plane on top of the snow instead of ploughing through it, so its drag levels off. */
+const PLANING_SPEED = 18;
+/** After a real fall the speed is carried down the hill, not scrubbed off: seconds until that wears off. */
+const CARRY_TIME = 2.6;
 /** Bends in the snow up to this angle (per step) are ridden through without losing speed. */
 const SMOOTH_BEND_COS = Math.cos(12 * DEG2RAD);
 
@@ -39,6 +43,8 @@ export class SkiPhysics {
   private turningRound = false;
   /** Seconds spent pushing against a slope without getting anywhere. */
   private stalled = 0;
+  /** 1 right after landing a fall, fading to 0. */
+  private carry = 0;
 
   constructor(
     private readonly skier: SkierState,
@@ -121,6 +127,7 @@ export class SkiPhysics {
     }
 
     if (s.grounded) {
+      this.carry = Math.max(0, this.carry - dt / CARRY_TIME);
       s.surface = t.surface;
       this.glide(dt, steer, t.slopeDeg);
     } else {
@@ -177,6 +184,15 @@ export class SkiPhysics {
     s.tuck = approach(s.tuck, tuck > 0.15 && speed > POLE_TOP_SPEED * 0.9 && input.brake < 0.2 && input.float < 0.3 ? tuck : 0, dt * 7.5);
 
     this.turnRound(dt, steer, vFwd);
+    // Landed crooked and not steering: swing the skis into the direction of travel instead of skidding to a stop.
+    const swing = this.carry * (1 - s.brakeAmt);
+    if (swing > 0 && speed > 6 && Math.abs(steer) < 0.1) {
+      const toTravel = wrapAngle(Math.atan2(-s.vel.x, -s.vel.z) - s.skiYaw);
+      s.skiYaw += toTravel * Math.min(1, 7 * swing * dt);
+      this.updateAxes();
+      vFwd = s.vel.dot(fwd);
+      vLat = s.vel.dot(right);
+    }
 
     const absEdge = Math.abs(s.edgeAngle);
     const edgeSin = Math.sin(s.edgeAngle);
@@ -198,7 +214,12 @@ export class SkiPhysics {
       const railed = (vFwd >= 0 ? 1 : -1) * Math.max(0, Math.hypot(vFwd, vLat) - scrub * (0.45 + speed * 0.085));
       // Edges only redirect speed the skis already have along their length: a pure sideslip stays one.
       vFwd = lerp(vFwd, railed, rail * 0.65 * smoothstep(0, 0.5, Math.abs(vFwd) / speed));
-      vLat *= Math.exp(-(1.9 + 9.6 * grip * (0.25 + absEdgeSin)) * dt);
+      const before = Math.hypot(vFwd, vLat);
+      vLat *= Math.exp(-(1.9 + 9.6 * grip * (0.25 + absEdgeSin)) * (1 - 0.85 * swing) * dt);
+      // Coming out of a fall slightly crooked, the skis steer the momentum into their own direction.
+      if (this.carry > 0 && vFwd > before * 0.3) {
+        vFwd = lerp(vFwd, Math.sqrt(Math.max(vFwd * vFwd, before * before - vLat * vLat)), this.carry * (1 - s.brakeAmt));
+      }
     } else if (Math.abs(steer) > 0.1) {
       s.skiYaw += steer * 1.55 * dt;
     }
@@ -208,7 +229,8 @@ export class SkiPhysics {
       const float =
         s.surface === 'powder' ? 1 - s.floatAmt * 0.38 : s.surface === 'crust' ? 1 - s.floatAmt * 0.12 : 1 + s.floatAmt * 0.16;
       const friction = surf.friction * G * normal.y * float;
-      const plow = surf.plowDrag * cur * cur * float * (1 + absEdgeSin * 0.78);
+      const planing = 1 + (cur / PLANING_SPEED) ** 2;
+      const plow = ((surf.plowDrag * cur * cur) / planing) * float * (1 + absEdgeSin * 0.78) * (1 - 0.7 * this.carry);
       const aero = this.airDrag(cur);
       const braking = s.brakeAmt * (8.5 + 17.5 * grip + cur * (0.28 + 0.22 * grip));
       const scale = Math.max(0, (cur - (friction + plow + aero + braking) * dt) / cur);
@@ -286,6 +308,14 @@ export class SkiPhysics {
     return curvature * horizSpeed * horizSpeed < -G * 1.2;
   }
 
+  /**
+   * Share of the speed lost to an impact that the legs turn into speed along the snow: nearly all of it on a
+   * descent, some on the flat, nothing when flying into a rising slope. `speed` is what is left of `vel`.
+   */
+  private keptOnImpact(speed: number): number {
+    return 0.88 * smoothstep(-0.2, 0.3, -this.skier.vel.y / speed);
+  }
+
   private integrate(dt: number): void {
     const { skier: s, field, audio, normal } = this;
     const horizSpeed = Math.hypot(s.vel.x, s.vel.z);
@@ -320,13 +350,20 @@ export class SkiPhysics {
         s.vel.addScaledVector(normal, -s.vel.dot(normal));
         const after = s.vel.length();
         if (after > before * SMOOTH_BEND_COS) s.vel.multiplyScalar(before / after);
+        else if (after > 1) s.vel.multiplyScalar(lerp(1, before / after, this.carry * this.keptOnImpact(after)));
       }
     } else if (s.pos.y <= t.y && s.vel.dot(normal) <= 0) {
       // Judged against the slope, not the horizon: flying into a rising hill is a landing too.
       s.pos.y = t.y;
       const impact = -s.vel.dot(normal);
-      if (impact > 0) s.vel.addScaledVector(normal, impact);
       const airTime = s.airTime;
+      if (impact > 0) {
+        const before = s.vel.length();
+        s.vel.addScaledVector(normal, impact);
+        const after = s.vel.length();
+        if (after > 1) s.vel.multiplyScalar(lerp(1, before / after, this.keptOnImpact(after)));
+      }
+      this.carry = Math.max(this.carry, smoothstep(0.4, 1.6, airTime));
       s.grounded = true;
       s.airTime = 0;
       s.surface = t.surface;

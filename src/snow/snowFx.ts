@@ -222,7 +222,7 @@ export class SnowFx {
     // In a fall there is no snow surface rushing by, so the air itself has to carry it.
     const { airTime, speedKmh, grounded } = this.skier;
     const fall = grounded ? 0 : smoothstep(0.2, 1.2, airTime) * clamp((speedKmh - 40) / 110, 0, 1);
-    const rush = clamp((speedKmh - 12) / 70, 0, 1) * (6 + fall * 26) * budget;
+    const rush = clamp((speedKmh - 12) / 70, 0, 1) * (6 + Math.max(fall * 26, clamp((speedKmh - 90) / 90, 0, 1) * 12)) * budget;
     const speed = v.length() || 1;
     const fx = v.x / speed;
     const fy = v.y / speed;
