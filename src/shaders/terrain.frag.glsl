@@ -173,8 +173,8 @@ vec4 rockTriplanar(vec3 p, vec3 bw, float scale) {
   return vec4(g, dot(bw, vec3(sx.x, sy.x, sz.x)));
 }
 
-/** Rough crystalline skin of granite, projected the same way. */
-vec4 graniteSkin(vec3 p, vec3 bw) {
+/** Rough, crystalline skin of the stone, projected the same way. */
+vec4 stoneSkin(vec3 p, vec3 bw) {
   float k = 1.0 / GRAIN_SPAN;
   vec4 sx = texture(uGrainTex, p.zy * k);
   vec4 sy = texture(uGrainTex, p.xz * k + 0.37);
@@ -228,72 +228,110 @@ void main() {
     vec2 bg = g + layerGrad_rockA(texture(uRockTex, layerUV_rockA(p))) * masks.z * blocks * (1.0 - ow);
     vec3 blockN = normalize(vec3(-bg.x, 1.0, -bg.y));
     // Finer copies keep the slope of the pattern, so their height shrinks with their scale.
-    vec3 sg = r0.xyz * mix(0.60, 0.40, blocks) + r1.xyz * 0.60 + r2.xyz * 0.55;
+    vec3 sg = r0.xyz * mix(0.30, 0.18, blocks) + r1.xyz * 0.22 + r2.xyz * 0.32;
     float skinFade = 1.0 - smoothstep(50.0, 140.0, dist);
+    float closeUp = 1.0 - smoothstep(4.0, 13.0, dist);
     vec4 skin = vec4(0.0), coarse = vec4(0.0);
     if (skinFade > 0.0) {
-      skin = graniteSkin(q, bw) * skinFade;
-      coarse = graniteSkin(q.zyx * 0.23 + 3.0, bw.zyx) * skinFade;
-      sg += skin.xyz * 1.5 + coarse.zyx * 2.2;
+      skin = stoneSkin(q, bw) * skinFade;
+      coarse = stoneSkin(q.zyx * 0.23 + 3.0, bw.zyx) * skinFade;
+      sg += skin.xyz * mix(1.4, 3.0, closeUp) + coarse.zyx * mix(2.0, 3.8, closeUp);
     }
     sg *= facing;
-    sg -= blockN * dot(blockN, sg);
-    rockN = normalize(blockN - sg);
-    // Broken granite: flat faces of every size, each tilted its own way, split by joints. Computed in
-    // 3D, so nothing stretches or lines up down the wall.
-    vec3 tilt = vec3(0.0), bigTilt = vec3(0.0);
-    float cracks = 0.0, patina = 0.0;
-    {
-      vec3 bent = q + (vec3(vnoise(q.xz / 37.0 + q.y / 53.0), vnoise(q.zy / 41.0 + 9.0), vnoise(q.xy / 43.0 + 17.0)) - 0.5) * 13.0;
-      bent += (vec3(vnoise(q.xz / 7.0 + q.y / 9.0), vnoise(q.zy / 8.0 + 5.0), vnoise(q.xy / 6.5 + 3.0)) - 0.5) * 1.8;
-      float size = mix(46.0, 130.0, ow), amp = 0.46;
-      for (int o = 0; o < FACET_OCTAVES; o++) {
-        float keep = 1.0 - smoothstep(0.16, 0.48, rockPixel / size);
-        if (keep <= 0.0) break;
-        vec4 f = facets(bent / size + float(o) * 19.7, o, 1.2 * rockPixel / size);
-        tilt += f.xyz * amp * keep;
-        if (o < 2) bigTilt += f.xyz * amp * keep;
-        // Joints are thin and dark, open here and healed there.
-        float open = smoothstep(0.46, 0.80, vnoise(bent.xz / (size * 1.3) + bent.y / (size * 1.7) + float(o) * 5.0));
-        float width = 0.022 + 0.9 * rockPixel / size;
-        cracks += (1.0 - smoothstep(0.0, width, f.w)) * open * keep * min(1.0, 0.05 / width) * (o < 2 ? 0.22 : 0.45);
-        patina += f.z * keep * 0.15;
-        size *= 0.36;
-        amp = min(0.72, amp * 1.35); // the biggest faces stay shallow, or their shaded sides read as spots
-      }
-      tilt -= blockN * dot(blockN, tilt);
-      bigTilt -= blockN * dot(blockN, bigTilt);
-      tilt *= facing;
-      bigTilt *= facing;
-      patina *= facing;
-      cracks = min(cracks, 1.0) * facing;
-      sg += tilt;
-      rockN = normalize(blockN - sg);
-    }
-    // Snow needs a ledge, not just a pebble's edge: judge steepness from the broad shapes only.
-    vec3 ledge = r0.xyz * mix(0.42, 0.25, blocks) * facing + bigTilt * 0.95;
-    ledge = normalize(blockN - ledge + blockN * dot(blockN, ledge));
 
-    // Snow lies on ledges and in hollows; the border follows the relief instead of a soft blend.
-    float relief = (r0.w * 0.26 + r1.w * 0.24 + r2.w * 0.13) * mix(0.12, 1.0, facing);
-    float exposure = masks.z + relief - smoothstep(0.50, 0.86, ledge.y) * 0.55 + macro.w * 0.10 - cracks * 0.12;
+    // Beds of every thickness, from bands as high as a house to plates as thin as a hand.
+    vec3 qx = dFdx(q), qy = dFdy(q);
+    float fold = (vnoise(q.xz / 430.0 + 3.0) - 0.5) * 110.0 + (vnoise(q.xz / 71.0 + q.y / 97.0) - 0.5) * 11.0;
+    float ripple = (vnoise(vec2(q.x + q.z, q.y * 1.4) / 9.0) - 0.5) * 1.5 + (vnoise(vec2(q.x - q.z, q.y * 1.7) / 2.3 + 7.0) - 0.5) * 0.36;
+    // Small faults: the beds break off and go on a few metres higher or lower.
+    float fault = floor(vnoise(q.xz / 120.0 + q.y / 310.0 + 11.0) * 9.0) * 7.3 + floor(vnoise(q.zx / 31.0 + q.y / 90.0) * 7.0) * 0.8;
+    float b = dot(q, BED_UP) + fold + ripple + fault;
+    float pxB = abs(dot(qx, BED_UP)) + abs(dot(qy, BED_UP));
+    float pxQ = max(length(qx), length(qy));
+    vec3 lean = vec3(0.0), bigLean = vec3(0.0);
+    float cracks = 0.0, patina = 0.0, hollow = 1.0, shelf = 0.0;
+    float size = 52.0;
+    for (int o = 0; o < BED_OCTAVES; o++) {
+      float keep = 1.0 - smoothstep(0.16, 0.50, max(pxB, pxQ * 0.35) / size);
+      if (keep <= 0.0) break;
+      float seed = float(o);
+      // Some stretches are massive and barely layered, others break into thin plates.
+      float layered = 0.12 + 0.88 * smoothstep(0.34, 0.70, vnoise(q.xz / (size * 3.1) + q.y / (size * 2.3) + seed * 3.7));
+      Slabs l = slabs(q, b, blockN, size, seed, qx, qy, pxB);
+      layered *= keep;
+      lean += l.grad * layered * (o == 0 ? 0.45 : 0.62);
+      if (o < 2) bigLean += l.grad * layered * 0.62;
+      cracks = max(cracks, l.crack * keep * (o < 2 ? 0.45 : 0.75));
+      patina += l.tone * keep * (0.35 + 0.65 * layered) * (o == 0 ? 0.25 : o == 1 ? 0.55 : 0.8);
+      hollow *= mix(1.0, l.shade, layered);
+      shelf = max(shelf, l.tread * layered * (o == 0 ? 0.35 : 1.0));
+      size *= 0.34;
+    }
+    // Where it is not too steep to lie, frost-shattered pieces cover the slabs.
+    float litter = 0.0, nook = 0.0;
+    float lies = smoothstep(0.42, 0.66, blockN.y);
+    if (dist < 160.0) {
+      float piece = 1.15, tint = 0.0;
+      vec3 rough3 = q + (vec3(vnoise(q.xz / 0.9 + q.y), vnoise(q.zy / 0.8 + 5.0), vnoise(q.yx / 0.85 + 3.0)) - 0.5) * 0.30;
+      vec3 bumps = vec3(0.0);
+      float gaps = 0.0;
+      for (int o = 0; o < STONE_OCTAVES; o++) {
+        float keep = 1.0 - smoothstep(0.14, 0.42, max(pxQ * 0.5, rockPixel) / piece);
+        if (keep <= 0.0) break;
+        float spread = keep * mix(0.30, 1.0, lies) * smoothstep(0.30, 0.55, vnoise(q.xz / (piece * 6.0) + q.y / (piece * 7.0) + float(o) * 9.0) + 0.18 * lies);
+        float aa = 1.3 * rockPixel / piece, id;
+        vec4 st = stones(rough3 / piece + float(o) * 19.7, 0.5 + float(o) * 1.9, aa, id);
+        bumps += st.xyz * spread * (0.52 + 0.06 * float(o));
+        tint += (id - 0.5) * spread * 0.44;
+        float gap = 0.035 + aa;
+        gaps = max(gaps, (1.0 - smoothstep(0.0, gap, st.w)) * spread * (0.25 + 0.75 * fract(id * 5.0)) * 0.035 / gap);
+        litter = max(litter, spread);
+        if (o < 2) nook = max(nook, (1.0 - smoothstep(0.02, 0.24, st.w)) * spread);
+        piece *= 0.38;
+      }
+      lean = lean * (1.0 - 0.5 * litter) + bumps;
+      cracks = max(cracks * (1.0 - 0.7 * litter), gaps);
+      patina = patina * (1.0 - 0.4 * litter) + tint;
+    }
+    sg += lean;
+    sg -= blockN * dot(blockN, sg);
+    sg *= min(1.0, 1.5 / max(length(sg), 1e-3)); // steps of several sizes may not add up to an overhang
+    rockN = normalize(blockN - sg);
+
+    // Snow lies on the treads and in hollows, so on a big face it draws thin lines along the beds.
+    vec3 ledge = r0.xyz * mix(0.30, 0.18, blocks) * facing + bigLean;
+    ledge = normalize(blockN - ledge + blockN * dot(blockN, ledge));
+    float relief = (r0.w * 0.20 + r1.w * 0.20 + r2.w * 0.13) * mix(0.12, 1.0, facing);
+    float drift = smoothstep(0.30, 0.70, vnoise(q.xz / 33.0 + q.y / 41.0) * 0.6 + vnoise(q.xz / 6.0 + q.y / 7.0) * 0.4);
+    float exposure = masks.z + relief - smoothstep(0.50, 0.86, ledge.y) * mix(0.30, 0.56, drift) - shelf * drift * 0.42 * smoothstep(0.10, 0.45, blockN.y) + macro.w * 0.10 - cracks * 0.10;
+    // As in photographs of the Lhotse Face: where stones can lie, blown snow fills the gaps and only tops stick out.
+    float dusting = smoothstep(0.40, 0.66, vnoise(q.xz / 4.7 + q.y / 6.1) * 0.55 + vnoise(q.zx / 1.3 + q.y / 1.9) * 0.25 + drift * 0.25);
+    exposure -= lies * dusting * (0.44 + 0.40 * nook) * smoothstep(0.45, 0.70, blockN.y);
+    exposure += (vnoise(q.xz * 7.0 + q.y * 5.0) - 0.5) * 0.16 * (1.0 - smoothstep(0.03, 0.09, rockPixel)); // ragged, crumbly rims
     float soften = 0.05 + min(fwidth(exposure), 0.3);
     rockMask = smoothstep(0.40 - soften, 0.40 + soften, exposure) * smoothstep(0.02, 0.2, masks.z);
 
-    float tone = 0.5 + (0.10 + 0.90 * facing) * (fbm(vec2(p.x + p.y, vWorldPos.y * 1.2) * 0.021) - 0.5);
-    float stain = fbm(vec2(p.x - p.y, vWorldPos.y * 0.9) * 0.034 + 7.0);
-    // Everest's limestone, shale and granite: matt grey, with the ochre of the Yellow Band where it has weathered.
-    rockAlb = mix(vec3(0.225, 0.218, 0.214), vec3(0.405, 0.385, 0.360), smoothstep(0.22, 0.78, tone));
-    rockAlb = mix(rockAlb, vec3(0.430, 0.335, 0.250), smoothstep(0.50, 0.85, stain) * 0.42);
-    rockAlb *= (1.0 + patina) * (1.0 - 0.42 * cracks);
-    // The Yellow Band: a belt of ochre limestone that rings the mountain a few hundred metres under the summit.
-    float belt = vWorldPos.y + (vnoise(p / 260.0) - 0.5) * 170.0 + p.y * 0.05;
-    rockAlb = mix(rockAlb, rockAlb * vec3(1.42, 1.14, 0.78), smoothstep(8130.0, 8190.0, belt) * (1.0 - smoothstep(8380.0, 8450.0, belt)) * 0.75);
-    rockAlb *= mix(0.975, 0.80 + 0.35 * smoothstep(-0.6, 0.6, r1.w) + 0.22 * r2.w, facing);
-    // Pale feldspar and dark mica speckle, plus lichen-dark hollows.
-    rockAlb *= clamp(1.0 + (skin.w * 22.0 + coarse.w * 16.0) * facing, 0.55, 1.5);
-    rockAO = (1.0 - 0.55 * cracks) * (smoothstep(-1.5, 0.35, r0.w) * 0.55 + smoothstep(-1.2, 0.3, r1.w) * 0.28 + smoothstep(-1.0, 0.3, r2.w) * 0.17);
-    rockAO = mix(0.82, rockAO, facing);
+    // What the mountain is made of, from the top down: grey limestone, the Yellow Band's tan marble, dark schist,
+    // and gneiss shot through with pale granite. South of the summit everything lies lower, as on the Lhotse Face.
+    vec2 off = p - vec2(1600.0, -451.0);
+    float level = q.y + dot(off, vec2(0.35, -0.94)) * 0.12 + smoothstep(700.0, 2400.0, off.y) * 950.0 + fold * 0.6 + (vnoise(p / 210.0) - 0.5) * 60.0;
+    float tone = clamp(0.5 + 1.1 * (fbm(vec2(p.x + p.y, q.y * 1.2) * 0.021) - 0.5) + (vnoise(vec2(b / 5.5, (p.x - p.y) / 60.0)) - 0.5) * 0.35, 0.0, 1.0);
+    vec3 limestone = mix(vec3(0.250, 0.236, 0.222), vec3(0.420, 0.398, 0.368), tone);
+    vec3 marble = mix(vec3(0.255, 0.220, 0.170), vec3(0.455, 0.398, 0.314), tone);
+    vec3 schist = mix(vec3(0.140, 0.130, 0.124), vec3(0.285, 0.258, 0.232), tone);
+    vec3 gneiss = mix(vec3(0.185, 0.164, 0.146), vec3(0.330, 0.298, 0.264), tone);
+    float sill = smoothstep(0.60, 0.67, vnoise(vec2(b / 95.0 + (p.x + p.y) / 700.0, (p.x - p.y) / 520.0)) * 0.8 + vnoise(q.xz / 60.0 + q.y / 31.0) * 0.2);
+    gneiss = mix(gneiss, vec3(0.470, 0.440, 0.410), sill * 0.75);
+    rockAlb = mix(gneiss, schist, smoothstep(6900.0, 7300.0, level));
+    float interbed = smoothstep(0.30, 0.55, vnoise(vec2(b / 14.0, (p.x + p.y) / 340.0)));
+    rockAlb = mix(rockAlb, mix(schist * 1.35, marble, interbed), smoothstep(8185.0, 8215.0, level));
+    rockAlb = mix(rockAlb, limestone, smoothstep(8560.0, 8600.0, level));
+    rockAlb *= clamp(1.0 + patina, 0.55, 1.5) * (1.0 - 0.62 * cracks);
+    rockAlb *= mix(1.0, 0.82 + 0.30 * smoothstep(-0.6, 0.6, r1.w) + 0.20 * r2.w, facing);
+    rockAlb *= clamp(1.0 + (skin.w * 22.0 + coarse.w * mix(12.0, 24.0, closeUp)) * facing, 0.55, 1.55);
+    float gritty = 1.0 - smoothstep(0.010, 0.030, rockPixel);
+    if (gritty > 0.0) rockAlb *= 1.0 + ((vnoise(q.xz * 23.0 + q.y * vec2(17.0, 29.0)) - 0.5) * 0.42 + (vnoise(q.zx * 61.0 + q.y * vec2(47.0, 71.0)) - 0.5) * 0.46) * gritty;
+    rockAO = (1.0 - 0.55 * cracks) * hollow * mix(0.9, smoothstep(-1.5, 0.35, r0.w) * 0.45 + smoothstep(-1.2, 0.3, r1.w) * 0.32 + smoothstep(-1.0, 0.3, r2.w) * 0.23, facing);
   }
 
   // Bare ice is rare: most of it carries a thin, broken cover of blown snow.
@@ -506,7 +544,7 @@ void main() {
   vec3 alb = mix(snowAlb, rockAlb, rockMask);
   float snow = 1.0 - rockMask;
   rough = mix(rough, 0.94, rockMask);
-  float matt = 1.0 - 0.88 * rockMask; // dry granite has next to no sheen, least of all in its cracks
+  float matt = 1.0 - 0.88 * rockMask; // dry stone has next to no sheen, least of all in its cracks
 
   // ---- Sunlight ------------------------------------------------------------------------------
   float sunVis = (1.0 - 0.85 * crevasse) * (1.0 - 0.6 * ledges) * clamp(1.0 + farRelief * 0.45, 0.8, 1.0) * macroSun * (1.0 - cloudShadowAt(p)) * mix(1.0, 0.32, uStorm);
@@ -586,6 +624,7 @@ void main() {
       float veil = vnoise(vec2(q.x - uTime * 7.5, q.y * 5.0) / vec2(5.2, 4.2)) * 0.6 + vnoise(vec2(q.x - uTime * 9.5, q.y * 7.0) / vec2(1.7, 2.1)) * 0.4;
       veil = smoothstep(0.44, 0.82, veil) * gust * smoothstep(1.5, 9.0, dist) * (1.0 - smoothstep(90.0, 260.0, dist));
       veil *= clamp(0.35 + 1.1 * (1.0 - NdotV), 0.0, 1.0) * (1.0 - 0.7 * inTrench);
+      veil *= smoothstep(0.48, 0.76, baseN.y); // it runs along the ground, it does not hang on walls
       vec3 blown = vec3(0.93, 0.95, 0.97) * (uSunColor * uSunIntensity * macroSun * 0.62 + skyLight * uShadowFill * 1.35);
       col = mix(col, blown, veil * 0.42);
     }

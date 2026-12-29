@@ -248,7 +248,7 @@ export class TerrainRenderer {
       uniforms: this.uniforms,
       vertexShader: [CONSTANTS, macroGlsl, detailGlsl, layers, terrainVert].join('\n'),
       fragmentShader: [
-        CONSTANTS, '#define NOISE_TEXTURE', `#define FACET_OCTAVES ${IS_MOBILE ? 4 : 5}`, noiseGlsl, atmosphereGlsl, reliefGlsl,
+        CONSTANTS, '#define NOISE_TEXTURE', `#define BED_OCTAVES ${IS_MOBILE ? 5 : 6}`, `#define STONE_OCTAVES ${IS_MOBILE ? 2 : 3}`, noiseGlsl, atmosphereGlsl, reliefGlsl,
         'float outerWeight(vec2 p) { return smoothstep(BLEND_START, BLEND_END, max(abs(p.x), abs(p.y))); }',
         detailGlsl, layers, terrainFrag,
       ].join('\n'),
