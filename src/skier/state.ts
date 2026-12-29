@@ -35,6 +35,8 @@ export function createSkierState() {
     vFwd: 0,
     vLat: 0,
     landingThump: 0,
+    /** How hard the picture still shakes from hitting the ground, 0..1. */
+    quake: 0,
     /** Where the eyes point by themselves: along the way the skier is moving. `headYaw` is added by the player. */
     viewYaw: 0,
     headYaw: 0,

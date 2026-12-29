@@ -294,18 +294,19 @@ export class PhysxWorld {
   }
 
   /**
-   * Moves everything on by `dt`. `vel` goes in as the skier wants to move and comes out as PhysX lets them.
+   * Moves everything on by `dt`; `gravity` is what pulls the skier, the snow always feels the real one. `vel` goes in as the skier wants to move and comes out as PhysX lets them.
    * Returns how much speed the ground took up, m/s, with its direction in `push`; 0 when nothing was touched.
    */
-  step(vel: Vector3, dt: number, push: Vector3): number {
+  step(vel: Vector3, dt: number, push: Vector3, gravity = GRAVITY): number {
     const { skier, scene, foot } = this;
     this.clock += dt;
     this.follow(vel);
     skier.setLinearVelocity(this.xyz(vel.x, vel.y, vel.z), true);
+    if (gravity !== GRAVITY) skier.addForce(this.xyz(0, GRAVITY - gravity, 0), this.px.PxForceModeEnum.eACCELERATION, true);
     scene.simulate(dt);
     scene.fetchResults(true);
     const v = skier.getLinearVelocity();
-    push.set(v.x - vel.x, v.y - vel.y + GRAVITY * dt, v.z - vel.z);
+    push.set(v.x - vel.x, v.y - vel.y + gravity * dt, v.z - vel.z);
     vel.set(v.x, v.y, v.z);
     const { p } = skier.getGlobalPose();
     foot.set(p.x, p.y, p.z).add(this.origin);

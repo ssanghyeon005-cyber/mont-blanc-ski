@@ -19,6 +19,8 @@ export class CameraRig {
   private flight = 0;
   /** Landing jolt as the head feels it: the legs take the sharp edge off. */
   private jolt = 0;
+  /** Shaking of the whole picture after hitting the ground. */
+  private quake = 0;
   private chatter = 0;
   /** Legs soak up small bumps: the camera follows them with a delay. */
   private legs = 0;
@@ -46,6 +48,7 @@ export class CameraRig {
     this.lastBump = null;
     this.flight = 0;
     this.jolt = 0;
+    this.quake = 0;
   }
 
   update(dt: number, elapsed: number, storm: number, sink: number): void {
@@ -53,8 +56,6 @@ export class CameraRig {
     const cam = CAM_MODES[s.camModeIndex];
     const speed = s.vel.length();
     const speedNorm = clamp((s.speedKmh - 10) / 110, 0, 1);
-    // Most of the widening happens early, where the change of speed is easiest to feel.
-    const rush = Math.pow(speedNorm, 0.75);
     const surf = SURFACE_PHYSICS[s.surface];
 
     if (s.grounded) {
@@ -69,16 +70,16 @@ export class CameraRig {
 
     const falling = s.grounded ? 0 : smoothstep(0.2, 0.95, s.airTime);
     this.flight = approach(this.flight, falling, dt * (s.grounded ? 7 : 5.5));
-    // On the snow the widening is spent by 120 km/h; a long fall goes on to twice that.
-    // Landing at speed must not look like braking, so most of it stays on the snow too.
-    const plunge = Math.max(this.flight * clamp((s.speedKmh - 70) / 150, 0, 1), 0.75 * clamp((s.speedKmh - 110) / 130, 0, 1));
+    // The view widens in step with the speed all the way to the top, and further still in a fall.
+    const pace = clamp(s.speedKmh / 205, 0, 1.1);
+    const plunge = this.flight * pace;
 
     this.eye = approach(
       this.eye,
       lerp(cam.eyeStand, cam.eyeTuck, s.tuck) - s.popCharge * 0.24 - s.landingThump * 0.26 + s.floatAmt * 0.06,
       dt * 10,
     );
-    this.fov = approach(this.fov, cam.baseFov + rush * cam.maxFovAdd + s.tuck * 3.8 + plunge * 11, dt * 6.5);
+    this.fov = approach(this.fov, cam.baseFov + pace * (cam.maxFovAdd + 6) + s.tuck * 2 + plunge * 12, dt * 6.5);
     if (Math.abs(camera.fov - this.fov) > 0.02) {
       camera.fov = this.fov;
       camera.updateProjectionMatrix();
@@ -89,15 +90,15 @@ export class CameraRig {
     const shake = s.grounded
       ? Math.min(0.03, Math.pow(speed / 28, 1.32) * 0.017 * surf.chatter * (1 + s.skidIntensity * 0.85 + s.carveIntensity * 0.45))
       : 0;
-    const buffet = Math.max(0, speedNorm - 0.35) * 0.012 * (1 + storm * 0.6);
-    // Air tearing at the body: quick and irregular, growing with the square of the speed like the drag itself.
-    const tear = this.flight * Math.min(1, (speed / 62) ** 2);
-    const flutter = (f: number, o: number): number => Math.sin(elapsed * f + o) * 0.6 + Math.sin(elapsed * f * 1.73 + o * 2.1) * 0.4;
-    const shakeY = (Math.sin(c) * 0.65 + Math.sin(c * 2.17 + 1.3) * 0.35) * shake + Math.sin(elapsed * 9.5) * buffet + flutter(41, 0.4) * tear * 0.011;
-    const shakeX = Math.cos(c * 1.43) * shake * 0.55;
+    // In the air the view holds still, so the ground rushing up and the landing are what is felt.
+    const buffet = Math.max(0, speedNorm - 0.35) * 0.012 * (1 + storm * 0.6) * (1 - this.flight);
+    this.quake = approach(this.quake, s.quake, dt * 30);
+    const rock = (f: number, o: number): number => (Math.sin(elapsed * f + o) * 0.65 + Math.sin(elapsed * f * 1.61 + o * 2.1) * 0.35) * this.quake;
+    const shakeY = (Math.sin(c) * 0.65 + Math.sin(c * 2.17 + 1.3) * 0.35) * shake + Math.sin(elapsed * 9.5) * buffet + rock(43, 0.4) * 0.17;
+    const shakeX = Math.cos(c * 1.43) * shake * 0.55 + rock(34, 2.2) * 0.11;
     this.jolt = approach(this.jolt, s.landingThump, dt * 18);
-    const shakePitch = Math.sin(c * 0.92) * shake * 0.65 - this.jolt * 0.065 + flutter(33, 1.9) * tear * 0.0045;
-    const shakeRoll = Math.cos(c * 0.78) * shake * 0.82 + Math.sin(elapsed * 7.2) * buffet * 0.8 + flutter(13, 3.1) * tear * 0.011;
+    const shakePitch = Math.sin(c * 0.92) * shake * 0.65 - this.jolt * 0.065 + rock(39, 1.9) * 0.062;
+    const shakeRoll = Math.cos(c * 0.78) * shake * 0.82 + Math.sin(elapsed * 7.2) * buffet * 0.8 + rock(29, 3.1) * 0.07;
 
     const fx = -Math.sin(s.skiYaw);
     const fz = -Math.cos(s.skiYaw);

@@ -72,10 +72,10 @@ export const DROP_ZONES: readonly DropZone[] = [
   { id: 'western_cwm', name: 'WESTERN CWM — VALLEY OF SILENCE', lat: 27.98, lon: 86.9, procX: 160, procZ: -140 },
   { id: 'hornbein', name: 'HORNBEIN COULOIR — NORTH FACE', lat: 27.9905, lon: 86.9225, procX: 520, procZ: 860 },
   { id: 'icefall', name: 'KHUMBU ICEFALL — INTO THE CLOUDS', lat: 27.99, lon: 86.878, procX: -180, procZ: 1740 },
-  { id: 'ridge_wall', name: 'NUPTSE–LHOTSE WALL — NON-STOP FALL LINE', lat: 27.95796, lon: 86.91598, procX: 520, procZ: 860, plunge: 1500 },
-  { id: 'lhotse_south', name: 'LHOTSE SOUTH FACE — BIGGEST DROP', lat: 27.95885, lon: 86.92266, procX: 520, procZ: 860, plunge: 1500 },
-  { id: 'west_ridge', name: 'EVEREST WEST RIDGE — INTO THE CWM', lat: 27.98975, lon: 86.92085, procX: 520, procZ: 860, plunge: 1200 },
-  { id: 'kangshung', name: 'KANGSHUNG FACE — EAST WALL', lat: 27.98990, lon: 86.92690, procX: 520, procZ: 860, plunge: 1150 },
+  { id: 'ridge_wall', name: 'NUPTSE–LHOTSE WALL — NON-STOP FALL LINE', lat: 27.95796, lon: 86.91598, procX: 520, procZ: 860, plunge: 900 },
+  { id: 'lhotse_south', name: 'LHOTSE SOUTH FACE — BIGGEST DROP', lat: 27.95885, lon: 86.92266, procX: 520, procZ: 860, plunge: 1000 },
+  { id: 'west_ridge', name: 'EVEREST WEST RIDGE — INTO THE CWM', lat: 27.98975, lon: 86.92085, procX: 520, procZ: 860, plunge: 850 },
+  { id: 'kangshung', name: 'KANGSHUNG FACE — EAST WALL', lat: 27.98990, lon: 86.92690, procX: 520, procZ: 860, plunge: 1000 },
 ];
 
 export interface CameraMode {

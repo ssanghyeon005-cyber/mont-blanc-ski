@@ -8,6 +8,12 @@ import type { Settings } from '../ui/settings';
 import type { SkierState } from './state';
 import { SURFACE_PHYSICS } from './surfaces';
 
+/** Share of gravity that pulls while riding, and in a real fall, where it is felt most. */
+const RIDE_PULL = 0.8;
+const FALL_PULL = 2;
+/** Nobody can steer at 300 km/h: towards this speed (m/s, 205 km/h) something holds back harder and harder. */
+const TOP_SPEED = 57;
+const TOP_HOLD = 18; // m/s², at top speed
 /** Legs reach for the snow over rollers: how much harder than gravity a crest has to drop away before the skis leave it. */
 const CREST_HOLD = 2.2;
 /**
@@ -41,8 +47,8 @@ const STROKE_TIME = 0.62; // s
 const CLIMB_FADE = 0.47;
 const CLIMB_MAX = 0.56;
 /** Sideways pull a skier can hold on a full edge, in g: more grip, tighter turns. */
-const TURN_G = 0.9;
-const TURN_G_GRIP = 1.2;
+const TURN_G = 1.1;
+const TURN_G_GRIP = 1.45;
 /** Above this speed (m/s) skis plane on top of the snow instead of ploughing through it, so its drag levels off. */
 const PLANING_SPEED = 18;
 /** After a real fall the speed is carried down the hill, not scrubbed off: seconds until that wears off. */
@@ -73,6 +79,8 @@ export class SkiPhysics {
   private lookIdle = 0;
   /** Seconds until the wall may knock again. */
   private knockPause = 0;
+  /** 0 riding, 1 well into a fall. Brushing the wall on the way down does not end it. */
+  private falling = 0;
   private physx: PhysxWorld | null = null;
   /** Where PhysX last left the skier: anywhere else means they were moved by hand. */
   private readonly left = new Vector3(NaN, 0, 0);
@@ -96,6 +104,17 @@ export class SkiPhysics {
   useWorld(world: PhysxWorld | null): void {
     this.physx = world;
     this.left.x = NaN;
+  }
+
+  /** Gravity as it acts right now, m/s²: gentle on the snow, plain for a jump, strong in a fall. */
+  private pull(): number {
+    return G * lerp(this.skier.grounded ? RIDE_PULL : 1, FALL_PULL, this.falling);
+  }
+
+  private updateFalling(dt: number): void {
+    const s = this.skier;
+    const down = s.grounded ? 0 : smoothstep(0.35, 0.7, -s.vel.y / Math.max(s.vel.length(), 4)) * smoothstep(0.15, 0.5, s.airTime + this.falling);
+    this.falling = clamp(this.falling + clamp(down - this.falling, -2.2 * dt, 2.6 * dt), 0, 1);
   }
 
   /** Ski axes on the snow plane for the current yaw. */
@@ -187,6 +206,8 @@ export class SkiPhysics {
       this.fly(dt, steer);
     }
 
+    s.quake *= Math.exp(-4.2 * dt);
+    this.updateFalling(dt);
     if (this.physx) this.simulate(dt, this.physx);
     else this.integrate(dt);
     this.settle();
@@ -210,8 +231,9 @@ export class SkiPhysics {
 
     // Gravity along the slope. PhysX brings its own.
     if (!this.physx) {
-      s.vel.y -= G * dt;
-      s.vel.addScaledVector(normal, G * normal.y * dt);
+      const g = this.pull();
+      s.vel.y -= g * dt;
+      s.vel.addScaledVector(normal, g * normal.y * dt);
     }
 
     let vFwd = s.vel.dot(fwd);
@@ -231,7 +253,8 @@ export class SkiPhysics {
     if (s.poleCooldown > 0 && canPole) {
       // Power-limited, so climbing is slow work and flats settle at a skating pace.
       const thrust = Math.min(POLE_ACCEL, POLE_POWER / Math.max(vFwd, 0.1)) * (1 - smoothstep(POLE_TOP_SPEED * 0.7, POLE_TOP_SPEED, vFwd)) *
-        (1 - smoothstep(CLIMB_FADE, CLIMB_MAX, fwd.y));
+        (1 - smoothstep(CLIMB_FADE, CLIMB_MAX, fwd.y)) *
+        lerp(1, RIDE_PULL, clamp(fwd.y * 4, 0, 1)); // the gentler pull is no help uphill
       // Strokes surge on the flat; uphill the skis are stepped, which pushes evenly.
       const surge = 0.4 + 1.2 * Math.sin((s.poleCooldown / STROKE_TIME) * Math.PI) ** 2;
       vFwd += thrust * lerp(surge, 1, clamp(fwd.y * 6, 0, 1)) * dt;
@@ -285,7 +308,7 @@ export class SkiPhysics {
     if (cur > 0.01) {
       const float =
         s.surface === 'powder' ? 1 - s.floatAmt * 0.38 : s.surface === 'crust' ? 1 - s.floatAmt * 0.12 : 1 + s.floatAmt * 0.16;
-      const friction = surf.friction * G * normal.y * float;
+      const friction = surf.friction * this.pull() * normal.y * float;
       const planing = 1 + (cur / PLANING_SPEED) ** 2;
       const plow = ((surf.plowDrag * cur * cur) / planing) * float * (1 + absEdgeSin * 0.78) * (1 - 0.7 * this.carry);
       const aero = this.airDrag(cur);
@@ -337,7 +360,9 @@ export class SkiPhysics {
     // Whoever has just landed a fall is folded up small, and stays so while the speed carries on.
     const small = Math.max(s.tuck, 0.85 * this.carry * (1 - s.brakeAmt));
     const cda = lerp(0.62, 0.25, small) + s.floatAmt * 0.08 + s.brakeAmt * 0.22;
-    return 0.5 * (density / 78) * cda * speed * speed;
+    // After a landing the speed is let go gradually, not braked away.
+    const hold = TOP_HOLD * (speed / TOP_SPEED) ** 8 * (1 - (s.grounded ? 0.5 * this.carry * (1 - smoothstep(0.95, 1.05, speed / TOP_SPEED)) : 0));
+    return 0.5 * (density / 78) * cda * speed * speed + hold;
   }
 
   private fly(dt: number, steer: number): void {
@@ -347,7 +372,7 @@ export class SkiPhysics {
     s.carveIntensity = approach(s.carveIntensity, 0, dt * 8);
     s.skidIntensity = approach(s.skidIntensity, 0, dt * 8);
     s.airTime += dt;
-    if (!this.physx) s.vel.y -= G * dt;
+    if (!this.physx) s.vel.y -= this.pull() * dt;
     // The air slows a fall as well: without it a cliff drop never stops accelerating.
     const v = s.vel.length();
     if (v > 0.1) s.vel.multiplyScalar(Math.max(0, 1 - (this.airDrag(v) * dt) / v));
@@ -406,6 +431,8 @@ export class SkiPhysics {
   private knocked(airTime: number, impact: number): void {
     const { skier: s, audio } = this;
     this.knockPause = 0.16;
+    // The whole picture shakes when the ground is hit, the more the harder and the longer the way down was.
+    s.quake = Math.max(s.quake, clamp(impact / 11, airTime > 0.45 ? 0.4 : 0, 1) * lerp(0.3, 1, smoothstep(0.15, 0.7, airTime)));
     // Tiny hops off rollers should not kick the camera, and a rattle of short knocks must not shake it to pieces.
     s.landingThump = airTime < 0.15 ? s.landingThump : Math.max(s.landingThump, clamp(impact / (airTime < 0.8 ? 26 : 12), 0.12, airTime < 0.8 ? 0.5 : 1));
     audio.landingPulse = s.landingThump;
@@ -526,11 +553,12 @@ export class SkiPhysics {
       s.airTime = 0.02;
     }
     const before = s.vel.length();
+    const g = this.pull();
     const press = s.grounded ? clamp(((this.gap - 0.03) * 0.6) / dt, 0, LEG_PRESS) : 0;
     free.copy(s.vel);
-    free.y -= G * dt;
+    free.y -= g * dt;
     s.vel.addScaledVector(normal, -press);
-    const pushed = world.step(s.vel, dt, push);
+    const pushed = world.step(s.vel, dt, push, g);
     // Pressing onto snow that lies a little crooked must not shove the skier sideways.
     if (press > 0) s.vel.copy(free).addScaledVector(push, pushed > 0 ? Math.max(0, -free.dot(push)) : 0);
 
@@ -557,7 +585,7 @@ export class SkiPhysics {
       } else {
         // Speed on a smooth slope: what there was, plus what gravity adds on the way down.
         const v = s.vel.length();
-        this.follow(before > 0.3 && v > 0.1 ? Math.max(0, before - (G * dt * s.vel.y) / v) : v, t.slopeDeg);
+        this.follow(before > 0.3 && v > 0.1 ? Math.max(0, before - (g * dt * s.vel.y) / v) : v, t.slopeDeg);
       }
     } else if (pushed > 0.05 && free.dot(push) < (s.airTime < 0.08 ? -0.3 : 0)) {
       // (Just off the snow, the last brush with it is no landing.)

@@ -125,6 +125,19 @@ describe.each(['PhysX', 'built-in engine'])('%s', (engine) => {
       expect(v[2]).toBeGreaterThan(v[1] * 1.1);
     });
 
+    it('levels off near 200 km/h, however long and steep the way down', () => {
+      for (const deg of [30, 45, 62]) {
+        const h = hill(ramp(-deg));
+        h.input.keys.add('KeyW');
+        let top = 0;
+        h.run(40, () => { top = Math.max(top, h.skier.speedKmh); });
+        expect(top).toBeGreaterThan(90);
+        expect(top).toBeLessThan(212);
+        // It settles there, it is not braked back down from a peak.
+        expect(h.skier.speedKmh).toBeGreaterThan(top * 0.93);
+      }
+    });
+
     it('small bumps do not act as a hidden brake', () => {
       const smooth = hill(ramp(-15));
       const bumpy = hill((z) => ramp(-15)(z) + Math.sin(z * 1.2) * 0.04);
@@ -212,6 +225,27 @@ describe.each(['PhysX', 'built-in engine'])('%s', (engine) => {
       expect(h.skier.skiYaw).toBeLessThan(0.6);
       expect(h.skier.vel.x).toBeLessThan(-1);
       expect(h.skier.vel.x).toBeGreaterThan(-6);
+    });
+
+    it('a fall gains speed much faster than riding does, and hitting the ground shakes the picture', () => {
+      const cliff = hill((z) => (z > -8 ? 0 : z > -9 ? (z + 8) * 90 : -90));
+      push(cliff, 12, 0);
+      let down = 0;
+      let landed = false;
+      let quake = 0;
+      cliff.run(6, () => {
+        down = Math.max(down, -cliff.skier.vel.y);
+        landed ||= cliff.skier.pos.y < -80 && cliff.skier.grounded;
+        quake = Math.max(quake, cliff.skier.quake);
+      });
+      expect(landed).toBe(true);
+      expect(down).toBeGreaterThan(Math.sqrt(2 * 9.81 * 90) * 1.05); // more than plain gravity gives even without drag
+      expect(quake).toBeGreaterThan(0.9);
+      expect(cliff.skier.quake).toBeLessThan(0.05); // and it is over soon
+
+      const ride = hill(ramp(-20));
+      ride.run(3);
+      expect(ride.skier.vel.length()).toBeLessThan(9.81 * Math.sin(20 * DEG2RAD) * 3 * 0.85);
     });
 
     it('the turn begun on the snow carries on and dies away', () => {
