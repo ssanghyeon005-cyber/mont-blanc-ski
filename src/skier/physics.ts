@@ -8,9 +8,9 @@ import type { Settings } from '../ui/settings';
 import type { SkierState } from './state';
 import { SURFACE_PHYSICS } from './surfaces';
 
-/** Share of gravity that pulls while riding, and in a real fall, where it is felt most. */
+/** Share of gravity that pulls while riding, and once a real fall is well under way. */
 const RIDE_PULL = 0.8;
-const FALL_PULL = 2;
+const FALL_PULL = 1.25;
 /** Nobody can steer at 300 km/h: towards this speed (m/s, 205 km/h) something holds back harder and harder. */
 const TOP_SPEED = 57;
 const TOP_HOLD = 18; // m/s², at top speed
@@ -21,7 +21,7 @@ const CREST_HOLD = 2.2;
  * towards the wall this fast (rad/s, gentle ground and steep face), until it runs into it at a shallow angle.
  */
 const HUG_GENTLE = 0.4;
-const HUG_STEEP = 1.9;
+const HUG_STEEP = 1.3;
 const HUG_ANGLE = 0.15;
 const HUG_MAX = 80 * DEG2RAD;
 /** Walls knock: share of the impact speed that pushes the skier off again, and the hardest knock in m/s. */
@@ -113,7 +113,7 @@ export class SkiPhysics {
 
   private updateFalling(dt: number): void {
     const s = this.skier;
-    const down = s.grounded ? 0 : smoothstep(0.35, 0.7, -s.vel.y / Math.max(s.vel.length(), 4)) * smoothstep(0.15, 0.5, s.airTime + this.falling);
+    const down = s.grounded ? 0 : smoothstep(0.35, 0.7, -s.vel.y / Math.max(s.vel.length(), 4)) * smoothstep(0.7, 1.6, s.airTime + this.falling);
     this.falling = clamp(this.falling + clamp(down - this.falling, -2.2 * dt, 2.6 * dt), 0, 1);
   }
 
@@ -398,7 +398,7 @@ export class SkiPhysics {
     const wall = Math.atan2(here - field.macroHeight(s.pos.x + (s.vel.x / flat) * ahead, s.pos.z + (s.vel.z / flat) * ahead), ahead);
     const target = clamp(wall + HUG_ANGLE + Math.min(0.6, Math.max(0, s.pos.y - here) / 45), 0, HUG_MAX);
     if (angle >= target) return;
-    const rate = lerp(HUG_GENTLE, HUG_STEEP, smoothstep(14 * DEG2RAD, 36 * DEG2RAD, wall)) * smoothstep(0.04, 0.35, s.airTime);
+    const rate = lerp(HUG_GENTLE, HUG_STEEP, smoothstep(14 * DEG2RAD, 36 * DEG2RAD, wall)) * smoothstep(0.25, 1.3, s.airTime) * (1 + 0.5 * Math.max(0, s.airTime - 2.5));
     const bent = Math.min(target, angle + rate * dt);
     const speed = s.vel.length();
     s.vel.x *= (speed * Math.cos(bent)) / flat;

@@ -233,13 +233,16 @@ describe.each(['PhysX', 'built-in engine'])('%s', (engine) => {
       let down = 0;
       let landed = false;
       let quake = 0;
+      let longest = 0;
       cliff.run(6, () => {
         down = Math.max(down, -cliff.skier.vel.y);
         landed ||= cliff.skier.pos.y < -80 && cliff.skier.grounded;
         quake = Math.max(quake, cliff.skier.quake);
+        longest = Math.max(longest, cliff.skier.airTime);
       });
       expect(landed).toBe(true);
-      expect(down).toBeGreaterThan(Math.sqrt(2 * 9.81 * 90) * 1.05); // more than plain gravity gives even without drag
+      expect(down).toBeGreaterThan(35); // 126 km/h by the foot of a 90 m cliff
+      expect(longest).toBeGreaterThan(2.5); // but there is time to feel it
       expect(quake).toBeGreaterThan(0.9);
       expect(cliff.skier.quake).toBeLessThan(0.05); // and it is over soon
 
