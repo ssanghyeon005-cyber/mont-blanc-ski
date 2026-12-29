@@ -26,6 +26,8 @@ export const defaultSettings = () => ({
   invertY: false,
   smoothCarve: false,
   motionBlur: !IS_MOBILE,
+  /** PhysX moves the skier and the snow; off, or while it is not there, a simpler built-in engine does. */
+  physx: true,
   volume: 1,
 });
 

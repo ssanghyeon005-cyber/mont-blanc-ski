@@ -2,12 +2,12 @@ import { Vector3 } from 'three';
 import type { AudioTelemetry } from '../audio/telemetry';
 import { DEG2RAD, RAD2DEG, approach, clamp, lerp, smoothstep, wrapAngle } from '../core/math';
 import type { InputState } from '../input/input';
+import { FOOT_RADIUS, GRAVITY as G, type PhysxWorld } from '../physx/world';
 import type { TerrainField } from '../terrain/terrainField';
 import type { Settings } from '../ui/settings';
 import type { SkierState } from './state';
 import { SURFACE_PHYSICS } from './surfaces';
 
-const G = 9.81;
 /** Legs reach for the snow over rollers: how much harder than gravity a crest has to drop away before the skis leave it. */
 const CREST_HOLD = 2.2;
 /**
@@ -28,6 +28,8 @@ const SPIN_DECAY = 1.1;
 const AIR_TURN = 0.55;
 const AIR_DRIFT = 4;
 const AIR_LEAN = 0.35;
+/** With PhysX: hardest the legs press the skis back onto snow that falls away under them, m/s. */
+const LEG_PRESS = 7;
 const MAX_EDGE = 58 * DEG2RAD;
 
 /** Poling and skating: strong from a standstill, limited by leg power, useless above a run. */
@@ -71,6 +73,15 @@ export class SkiPhysics {
   private lookIdle = 0;
   /** Seconds until the wall may knock again. */
   private knockPause = 0;
+  private physx: PhysxWorld | null = null;
+  /** Where PhysX last left the skier: anywhere else means they were moved by hand. */
+  private readonly left = new Vector3(NaN, 0, 0);
+  private readonly push = new Vector3();
+  private readonly free = new Vector3();
+  /** Air between the PhysX body and the snow, metres. */
+  private gap = 0;
+  /** Drawn height minus simulated height, faded out so that nothing jumps. */
+  private lag = 0;
 
   constructor(
     private readonly skier: SkierState,
@@ -80,6 +91,12 @@ export class SkiPhysics {
     private readonly audio: AudioTelemetry,
     private readonly events: PhysicsEvents,
   ) {}
+
+  /** Hands gravity, motion and collisions to PhysX, or takes them back. Can happen in the middle of a run. */
+  useWorld(world: PhysxWorld | null): void {
+    this.physx = world;
+    this.left.x = NaN;
+  }
 
   /** Ski axes on the snow plane for the current yaw. */
   private updateAxes(): void {
@@ -170,7 +187,9 @@ export class SkiPhysics {
       this.fly(dt, steer);
     }
 
-    this.integrate(dt);
+    if (this.physx) this.simulate(dt, this.physx);
+    else this.integrate(dt);
+    this.settle();
   }
 
   /** Charge while held, return the launch impulse on release. */
@@ -189,9 +208,11 @@ export class SkiPhysics {
     const { skier: s, input, fwd, right, normal } = this;
     const surf = SURFACE_PHYSICS[s.surface];
 
-    // Gravity along the slope.
-    s.vel.y -= G * dt;
-    s.vel.addScaledVector(normal, G * normal.y * dt);
+    // Gravity along the slope. PhysX brings its own.
+    if (!this.physx) {
+      s.vel.y -= G * dt;
+      s.vel.addScaledVector(normal, G * normal.y * dt);
+    }
 
     let vFwd = s.vel.dot(fwd);
     let vLat = s.vel.dot(right);
@@ -326,7 +347,7 @@ export class SkiPhysics {
     s.carveIntensity = approach(s.carveIntensity, 0, dt * 8);
     s.skidIntensity = approach(s.skidIntensity, 0, dt * 8);
     s.airTime += dt;
-    s.vel.y -= G * dt;
+    if (!this.physx) s.vel.y -= G * dt;
     // The air slows a fall as well: without it a cliff drop never stops accelerating.
     const v = s.vel.length();
     if (v > 0.1) s.vel.multiplyScalar(Math.max(0, 1 - (this.airDrag(v) * dt) / v));
@@ -392,15 +413,12 @@ export class SkiPhysics {
     this.events.onLand(airTime, impact);
   }
 
-  private integrate(dt: number): void {
-    const { skier: s, field, normal } = this;
-    this.knockPause -= dt;
-    const horizSpeed = Math.hypot(s.vel.x, s.vel.z);
-    s.pos.addScaledVector(s.vel, dt);
-
+  /** The map ends somewhere: slide along its edge. */
+  private stayInside(dt: number): void {
+    const { skier: s, field } = this;
     const bound = field.playHalfBound;
     if (Math.abs(s.pos.x) > bound || Math.abs(s.pos.z) > bound) {
-      // Slide along the edge of the map: only the outward part of the speed is lost.
+      // Only the outward part of the speed is lost.
       if (s.pos.x * s.vel.x > 0 && Math.abs(s.pos.x) > bound) s.vel.x = 0;
       if (s.pos.z * s.vel.z > 0 && Math.abs(s.pos.z) > bound) s.vel.z = 0;
       s.pos.x = clamp(s.pos.x, -bound, bound);
@@ -412,6 +430,62 @@ export class SkiPhysics {
     } else if (Math.max(Math.abs(s.pos.x), Math.abs(s.pos.z)) < bound - 5) {
       this.atBoundary = false;
     }
+  }
+
+  /**
+   * The snow only turns the velocity. Flattening it every step without giving the speed back would act as a
+   * hidden brake on every dip and roller. `before` is the speed the skier would have on a perfectly smooth slope.
+   */
+  private follow(before: number, slopeDeg: number): void {
+    const { skier: s, normal } = this;
+    s.vel.addScaledVector(normal, -s.vel.dot(normal));
+    const after = s.vel.length();
+    if (after > before * SMOOTH_BEND_COS) s.vel.multiplyScalar(before / after);
+    else if (after > 1) s.vel.multiplyScalar(lerp(1, before / after, this.carry * this.keptOnImpact(after)));
+    // Sliding down a face, every ledge hits.
+    const hit = Math.sqrt(Math.max(0, before * before - after * after));
+    if (hit > 3 && slopeDeg > 38 && this.knockPause <= 0) this.knocked(0.2, hit);
+  }
+
+  /** Back on the snow with `vel` as it was before the impact; `normal` is the way the ground pushes back. */
+  private touchDown(normal: Vector3, slopeDeg: number): void {
+    const { skier: s } = this;
+    const impact = -s.vel.dot(normal);
+    const airTime = s.airTime;
+    if (impact > 0) {
+      const before = s.vel.length();
+      s.vel.addScaledVector(normal, impact);
+      const after = s.vel.length();
+      if (after > 1) s.vel.multiplyScalar(lerp(1, before / after, this.keptOnImpact(after)));
+    }
+    this.carry = Math.max(this.carry, smoothstep(0.2, 0.8, airTime));
+    // On a wall one does not simply land: it knocks the skier off again, but never far.
+    const knock = Math.min(KNOCK_MAX, impact * KNOCK) * smoothstep(38, 52, slopeDeg);
+    if (knock > 0.5) {
+      s.vel.addScaledVector(normal, knock);
+      s.airTime = 0.02;
+    } else {
+      s.grounded = true;
+      s.airTime = 0;
+    }
+    this.knocked(airTime, impact);
+  }
+
+  /** What the instruments show after a step. */
+  private settle(): void {
+    const { skier: s, normal } = this;
+    s.speedKmh = s.vel.length() * 3.6;
+    const fallYaw = Math.hypot(normal.x, normal.z) > 0.02 * normal.y ? Math.atan2(-normal.x, -normal.z) : s.skiYaw;
+    s.fallRelDeg = -wrapAngle(fallYaw - s.skiYaw) * RAD2DEG;
+  }
+
+  /** One step of the built-in engine, for browsers that cannot run PhysX. */
+  private integrate(dt: number): void {
+    const { skier: s, field, normal } = this;
+    this.knockPause -= dt;
+    const horizSpeed = Math.hypot(s.vel.x, s.vel.z);
+    s.pos.addScaledVector(s.vel, dt);
+    this.stayInside(dt);
 
     const t = field.sample(s.pos.x, s.pos.z);
     normal.set(t.nx, t.ny, t.nz);
@@ -421,46 +495,83 @@ export class SkiPhysics {
         s.airTime = 0.02;
       } else {
         s.pos.y = t.y;
-        // The snow only turns the velocity. Flattening it every step without giving the speed back
-        // would act as a hidden brake on every dip and roller.
-        const before = s.vel.length();
-        s.vel.addScaledVector(normal, -s.vel.dot(normal));
-        const after = s.vel.length();
-        if (after > before * SMOOTH_BEND_COS) s.vel.multiplyScalar(before / after);
-        else if (after > 1) s.vel.multiplyScalar(lerp(1, before / after, this.carry * this.keptOnImpact(after)));
-        // Sliding down a face, every ledge hits.
-        const hit = Math.sqrt(Math.max(0, before * before - after * after));
-        if (hit > 3 && t.slopeDeg > 38 && this.knockPause <= 0) this.knocked(0.2, hit);
+        this.follow(s.vel.length(), t.slopeDeg);
       }
     } else if (s.pos.y <= t.y && s.vel.dot(normal) <= 0) {
       // Judged against the slope, not the horizon: flying into a rising hill is a landing too.
       s.pos.y = t.y;
-      const impact = -s.vel.dot(normal);
-      const airTime = s.airTime;
-      if (impact > 0) {
-        const before = s.vel.length();
-        s.vel.addScaledVector(normal, impact);
-        const after = s.vel.length();
-        if (after > 1) s.vel.multiplyScalar(lerp(1, before / after, this.keptOnImpact(after)));
-      }
-      this.carry = Math.max(this.carry, smoothstep(0.2, 0.8, airTime));
-      // On a wall one does not simply land: it knocks the skier off again, but never far.
-      const knock = Math.min(KNOCK_MAX, impact * KNOCK) * smoothstep(38, 52, t.slopeDeg);
-      if (knock > 0.5) {
-        s.vel.addScaledVector(normal, knock);
-        s.airTime = 0.02;
-      } else {
-        s.grounded = true;
-        s.airTime = 0;
-      }
       s.surface = t.surface;
-      this.knocked(airTime, impact);
+      this.touchDown(normal, t.slopeDeg);
     } else if (s.pos.y < t.y) {
       s.pos.y = t.y; // skimming a roller while still moving away from it
     }
+  }
 
-    s.speedKmh = s.vel.length() * 3.6;
-    const fallYaw = Math.hypot(t.gx, t.gz) > 0.02 ? Math.atan2(t.gx, t.gz) : s.skiYaw;
-    s.fallRelDeg = -wrapAngle(fallYaw - s.skiYaw) * RAD2DEG;
+  /**
+   * One step of PhysX: it pulls the skier down, moves them, and pushes back where they touch the mountain.
+   * What the legs do about that (reach into a hollow, ride through a bump, absorb a landing) is added here.
+   */
+  private simulate(dt: number, world: PhysxWorld): void {
+    const { skier: s, field, normal, push, free, left } = this;
+    this.knockPause -= dt;
+    if (s.pos.x !== left.x || s.pos.y !== left.y || s.pos.z !== left.z) {
+      world.place(s.pos.x + normal.x * FOOT_RADIUS, s.pos.y + normal.y * FOOT_RADIUS, s.pos.z + normal.z * FOOT_RADIUS);
+      this.gap = 0;
+      this.lag = 0;
+    }
+    const horizSpeed = Math.hypot(s.vel.x, s.vel.z);
+    const rode = s.grounded;
+    if (s.grounded && this.rollsAway(horizSpeed)) {
+      s.grounded = false;
+      s.airTime = 0.02;
+    }
+    const before = s.vel.length();
+    const press = s.grounded ? clamp(((this.gap - 0.03) * 0.6) / dt, 0, LEG_PRESS) : 0;
+    free.copy(s.vel);
+    free.y -= G * dt;
+    s.vel.addScaledVector(normal, -press);
+    const pushed = world.step(s.vel, dt, push);
+    // Pressing onto snow that lies a little crooked must not shove the skier sideways.
+    if (press > 0) s.vel.copy(free).addScaledVector(push, pushed > 0 ? Math.max(0, -free.dot(push)) : 0);
+
+    // The ball rolls on the snow; the skis are where it touches.
+    const x = world.foot.x - s.groundNormal.x * FOOT_RADIUS;
+    const z = world.foot.z - s.groundNormal.z * FOOT_RADIUS;
+    const t = field.sample(x, z);
+    normal.set(t.nx, t.ny, t.nz);
+    // Distance of the ball from the slope below it, measured square to that slope.
+    const middle = field.sample(world.foot.x, world.foot.z);
+    this.gap = (world.foot.y - middle.y) * middle.ny - FOOT_RADIUS;
+
+    if (this.gap < -0.35) {
+      // Struck so hard that it went through: back to the surface, and count it as a hit.
+      world.place(world.foot.x, middle.y + FOOT_RADIUS / middle.ny, world.foot.z);
+      this.gap = 0;
+      s.vel.copy(free);
+      if (!s.grounded && free.dot(normal) < 0) this.touchDown(normal, t.slopeDeg);
+      else this.follow(before, t.slopeDeg);
+    } else if (s.grounded) {
+      if (this.gap > 0.42 && horizSpeed > 6) {
+        s.grounded = false;
+        s.airTime = 0.02;
+      } else {
+        // Speed on a smooth slope: what there was, plus what gravity adds on the way down.
+        const v = s.vel.length();
+        this.follow(before > 0.3 && v > 0.1 ? Math.max(0, before - (G * dt * s.vel.y) / v) : v, t.slopeDeg);
+      }
+    } else if (pushed > 0.05 && free.dot(push) < (s.airTime < 0.08 ? -0.3 : 0)) {
+      // (Just off the snow, the last brush with it is no landing.)
+      s.vel.copy(free);
+      s.surface = t.surface;
+      this.touchDown(push, Math.acos(clamp(push.y, -1, 1)) * RAD2DEG);
+    }
+
+    // On the snow the skis lie on the drawn surface, which is finer than the one PhysX knows.
+    const simulated = middle.y + this.gap / middle.ny + (t.y - middle.y);
+    const base = s.grounded ? t.y : Math.max(simulated, t.y);
+    this.lag = rode === s.grounded ? this.lag * Math.exp(-10 * dt) : clamp(s.pos.y + s.vel.y * dt - base, -0.4, 0.4);
+    s.pos.set(x, base + this.lag, z);
+    this.stayInside(dt);
+    left.set(x, base + this.lag, z);
   }
 }

@@ -43,6 +43,7 @@ async function boot(): Promise<void> {
   if (!field.usingDem) showToast('실제 지형을 받지 못해 가상 지형으로 시작합니다 · 새로고침해 주세요', 'sketchy');
   if (import.meta.env.DEV) window.__ski = game;
   game.run();
+  void game.bringPhysx();
 }
 
 boot().catch((err: unknown) => {

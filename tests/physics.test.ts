@@ -8,7 +8,7 @@ import type { Settings } from '../src/ui/settings';
 import { smallField } from './helpers';
 
 const settings: Settings = {
-  lookSens: 1, tiltSens: 1, invertY: false, smoothCarve: false, motionBlur: false, volume: 1, muted: false, avalanches: true,
+  lookSens: 1, tiltSens: 1, invertY: false, smoothCarve: false, motionBlur: false, physx: true, volume: 1, muted: false, avalanches: true,
 };
 
 let field: TerrainField;

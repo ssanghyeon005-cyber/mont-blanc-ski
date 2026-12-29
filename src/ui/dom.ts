@@ -8,7 +8,7 @@ const IDS = [
   'loader', 'loaderMsg', 'startOverlay', 'hud', 'rawRecPill', 'rawRecTime', 'rawRecMeta', 'compassRibbon', 'dropMenu', 'zoneName',
   'lightName', 'camName', 'btnLight', 'btnCam', 'btnReset', 'btnSound', 'btnHelp', 'btnSettings', 'btnSettingsClose', 'btnSettingsReset',
   'settingsPanel', 'controlsHint', 'lockHint', 'fpsVal', 'fpsChip', 'qualGroup', 'setQualLabel', 'setQualDetail', 'setVolVal', 'setSensVal',
-  'setInvertY', 'setMotionBlur', 'setSmoothCarve', 'setAvalanches', 'setGamepadStatus', 'btnAvyToggle', 'speedVal', 'altVal', 'slopeVal',
+  'setInvertY', 'setMotionBlur', 'setSmoothCarve', 'setAvalanches', 'setPhysx', 'setPhysxLabel', 'setGamepadStatus', 'btnAvyToggle', 'speedVal', 'altVal', 'slopeVal',
   'edgeVal', 'dropVal', 'surfaceChip', 'stanceChip', 'switchChip', 'popBar', 'popFill', 'airBadge', 'trickToast', 'btnTouchPole',
   'btnTouchSwitch', 'btnTouchPop', 'btnTouchCenter', 'btnStartGyro', 'startGyroNote', 'btnStartStick', 'ctlPick', 'setCtlRow', 'setCtlGroup', 'stick', 'stickKnob', 'setTiltRow', 'setTiltVal', 'demAttr',
 ] as const;

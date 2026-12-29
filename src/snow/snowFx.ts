@@ -1,5 +1,7 @@
+import { Color } from 'three';
 import { IS_MOBILE } from '../core/env';
 import { approach, clamp, smoothstep, wrapAngle } from '../core/math';
+import type { PhysxWorld } from '../physx/world';
 import type { SkierState } from '../skier/state';
 import { SURFACE_PHYSICS } from '../skier/surfaces';
 import type { SnowChunks, SnowSpray } from './particles';
@@ -12,6 +14,7 @@ export const SKI_TIP = 0.92;
 const SKI_HALF_WIDTH = 0.071;
 const SKI_HALF_LENGTH = (SKI_TAIL + SKI_TIP) / 2;
 const SAMPLE_DISTANCE = 0.35;
+const ROCK_TINT = new Color(0.3, 0.28, 0.27);
 
 /** Extra yaw of the skis while braking sideways. */
 export const brakeTwist = (s: SkierState): number => s.brakeAmt * (s.edgeAngle >= 0 ? 1.05 : -1.05);
@@ -22,6 +25,7 @@ export class SnowFx {
   sink = 0.1;
   /** Ski centres at the last stamp: left xz, right xz. */
   private prev: [number, number, number, number] | null = null;
+  private onPhysx = false;
 
   constructor(
     private readonly skier: SkierState,
@@ -29,6 +33,13 @@ export class SnowFx {
     readonly spray: SnowSpray,
     readonly chunks: SnowChunks,
   ) {}
+
+  /** Clods and grains collide through PhysX from now on, or no longer. */
+  useWorld(world: PhysxWorld | null): void {
+    this.onPhysx = world !== null;
+    this.chunks.useWorld(world);
+    this.spray.useWorld(world);
+  }
 
   reset(): void {
     this.prev = null;
@@ -182,7 +193,7 @@ export class SnowFx {
         spray.emit(x, y, z, carry, [rx * out * side * 0.75, lift * 0.75, rz * out * side * 0.75], often(burst * dust * 2.6), {
           color, sizeMin: 0.14, sizeMax: 0.5, lifeMin: 0.45, lifeMax: 1.25, alpha: 0.42, spread: 0.2, jitter: 0.9,
         });
-        if (surf.churn > 0.2 && Math.random() < burst * 0.3 * frames) {
+        if (surf.churn > 0.2 && Math.random() < burst * (this.onPhysx ? 0.55 : 0.3) * frames) {
           chunks.emit(
             x, y + 0.03, z, vel.x * 0.6 + rx * out * side * 0.5, 0.5 + burst * 0.5, vel.z * 0.6 + rz * out * side * 0.5, s.surface === 'crust' ? 0.026 : 0.017,
           );
@@ -203,13 +214,24 @@ export class SnowFx {
     this.spray.emit(x, y, z, carry, [0, 4.2 * power, 0], Math.round((IS_MOBILE ? 900 : 2400) * power), {
       color: surf.sprayColor, sizeMin: 0.0015, sizeMax: 0.012, lifeMin: 0.4, lifeMax: 1.1, alpha: 0.95, spread: 1.2, jitter: 5.5,
     });
-    if (surf.churn > 0.2) {
-      for (let i = 0; i < 14; i++) {
-        const a = Math.random() * Math.PI * 2;
-        this.chunks.emit(
-          x + Math.cos(a) * 0.3, y + 0.05, z + Math.sin(a) * 0.3, Math.cos(a) * 1.8 + s.vel.x * 0.4, 1.4, Math.sin(a) * 1.8 + s.vel.z * 0.4, 0.034,
-        );
-      }
+    this.breakLoose(impact, surf.churn > 0.2);
+  }
+
+  /** A hit knocks lumps out of the snow, or splinters off the rock. They leave with some of the skier's speed. */
+  private breakLoose(impact: number, snow: boolean): void {
+    if (!snow && !this.onPhysx) return;
+    const { x, y, z } = this.skier.pos;
+    const { vel } = this.skier;
+    const count = this.onPhysx ? Math.round(clamp(impact * 2.2, 8, 34) * (IS_MOBILE ? 0.5 : 1)) : 14;
+    for (let i = 0; i < count; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const out = 0.8 + Math.random() * 2.2;
+      const share = this.onPhysx ? 0.45 + Math.random() * 0.5 : 0.4;
+      const down = this.onPhysx ? vel.y * share : 0;
+      this.chunks.emit(
+        x + Math.cos(a) * 0.35, y + 0.05, z + Math.sin(a) * 0.35, Math.cos(a) * out + vel.x * share, 1.2 + Math.random() * 1.6 + down,
+        Math.sin(a) * out + vel.z * share, snow ? 0.022 + Math.random() ** 3 * 0.04 : 0.012 + Math.random() ** 3 * 0.03, snow ? undefined : ROCK_TINT,
+      );
     }
   }
 

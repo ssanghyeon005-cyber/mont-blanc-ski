@@ -15,6 +15,7 @@
     "fetch-dem": "node scripts/fetch-dem.mjs"
   },
   "dependencies": {
+    "physx-js-webidl": "^2.9.1",
     "three": "^0.188.0"
   },
   "devDependencies": {

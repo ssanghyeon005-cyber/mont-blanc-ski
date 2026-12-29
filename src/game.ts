@@ -5,6 +5,7 @@ import { PEAKS, CAM_MODES, DROP_ZONES, type Place } from './config';
 import { approach, clamp } from './core/math';
 import { bindControls, type GameActions } from './input/bindings';
 import { InputState } from './input/input';
+import { PhysxWorld } from './physx/world';
 import { Lighting } from './render/lighting';
 import { RidgeMist, cloudTile } from './render/clouds';
 import { RenderPipeline } from './render/pipeline';
@@ -52,6 +53,10 @@ export class Game implements GameActions {
   private readonly cameraRig: CameraRig;
   private readonly hud: Hud;
   private readonly drops: { x: number; z: number }[];
+
+  /** Null until PhysX has arrived, or for good where it cannot run. */
+  private world: PhysxWorld | null = null;
+  private onPhysx = false;
 
   private quality: QualityId = 'auto';
   private autoScale = 1;
@@ -118,6 +123,24 @@ export class Game implements GameActions {
     if (this.skier.started) return;
     this.skier.started = true;
     dom.startOverlay.classList.add('hidden');
+  }
+
+  /** Fetches PhysX in the background. The game is playable all along and changes over whenever it is ready. */
+  async bringPhysx(): Promise<void> {
+    try {
+      this.world = await PhysxWorld.load(this.field);
+      dom.setPhysxLabel.textContent = this.world.version;
+    } catch (err) {
+      console.warn('PhysX is not available here, the built-in physics stay on:', err);
+      dom.setPhysxLabel.textContent = 'UNAVAILABLE';
+    }
+  }
+
+  private switchEngine(): void {
+    this.onPhysx = this.settings.physx;
+    const world = this.onPhysx ? this.world : null;
+    this.physics.useWorld(world);
+    this.fx.useWorld(world);
   }
 
   spawn(index: number, silent = false): void {
@@ -219,6 +242,7 @@ export class Game implements GameActions {
 
     this.input.pollGamepad(dt);
     this.input.tilt.update(dt);
+    if (this.world && this.onPhysx !== this.settings.physx) this.switchEngine();
     const steps = Math.max(1, Math.ceil(dt / 0.0125));
     for (let i = 0; i < steps; i++) this.physics.step(dt / steps);
 

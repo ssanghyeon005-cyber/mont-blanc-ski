@@ -252,11 +252,12 @@ function bindSettings(input: InputState, settings: Settings, game: GameActions):
     toggle(dom.setInvertY, settings.invertY);
     toggle(dom.setMotionBlur, settings.motionBlur);
     toggle(dom.setSmoothCarve, settings.smoothCarve, 'SMOOTH', 'DIRECT');
+    toggle(dom.setPhysx, settings.physx);
     toggle(dom.setAvalanches, settings.avalanches);
     toggle(dom.btnAvyToggle, settings.avalanches, 'AVY: ON', 'AVY: OFF');
     dom.btnAvyToggle.classList.toggle('off', !settings.avalanches);
   };
-  const flip = (el: HTMLElement, key: 'invertY' | 'motionBlur' | 'smoothCarve' | 'avalanches'): void => {
+  const flip = (el: HTMLElement, key: 'invertY' | 'motionBlur' | 'smoothCarve' | 'avalanches' | 'physx'): void => {
     el.addEventListener('click', () => {
       settings[key] = !settings[key];
       sync();
@@ -265,6 +266,7 @@ function bindSettings(input: InputState, settings: Settings, game: GameActions):
   flip(dom.setInvertY, 'invertY');
   flip(dom.setMotionBlur, 'motionBlur');
   flip(dom.setSmoothCarve, 'smoothCarve');
+  flip(dom.setPhysx, 'physx');
   flip(dom.setAvalanches, 'avalanches');
   flip(dom.btnAvyToggle, 'avalanches');
   dom.setVolSlider.addEventListener('input', () => {

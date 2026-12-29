@@ -7,6 +7,7 @@ import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { IS_MOBILE } from '../core/env';
 import { clamp, smoothstep } from '../core/math';
 import { tilePerlin } from '../core/noise';
+import type { PhysxWorld } from '../physx/world';
 import type { SharedUniforms } from '../render/lighting';
 import type { TerrainField } from '../terrain/terrainField';
 
@@ -274,12 +275,18 @@ export class SnowSpray {
   private readonly viewport = { value: 800 };
   private readonly camVel = { value: new Vector3() };
   private readonly tmp = new Color();
+  /** With PhysX around, grains land on its ground and slide on down the slope. */
+  private world: PhysxWorld | null = null;
 
   constructor(shared: SharedUniforms) {
     const uniforms = { ...shared, uViewport: this.viewport, uCamVel: this.camVel };
     this.smoke = new Pool(MAX_SMOKE, { ...uniforms, uAtlas: { value: puffAtlas() } }, SMOKE_VERT, SMOKE_FRAG, 3);
     this.crystals = new Pool(MAX_CRYSTALS, uniforms, CRYSTAL_VERT, CRYSTAL_FRAG, 4);
     this.points = [this.smoke.points, this.crystals.points];
+  }
+
+  useWorld(world: PhysxWorld | null): void {
+    this.world = world;
   }
 
   setViewport(heightPx: number): void {
@@ -320,6 +327,35 @@ export class SnowSpray {
     this.camVel.value.copy(camera);
     this.step(this.smoke, dt, storm, 2.4, 1.3, 2.4);
     this.step(this.crystals, dt, storm, 0.5, 8.4, 0);
+    if (this.world) this.land(this.crystals, this.world, dt);
+  }
+
+  /** Grains that reach the slope bounce off it and trickle on downhill, as sluff does, instead of vanishing into it. */
+  private land(pool: Pool, world: PhysxWorld, dt: number): void {
+    const { pos, vel, life } = pool;
+    const rub = Math.exp(-2.4 * dt);
+    for (let i = 0; i < pool.max; i++) {
+      if (life[i] <= 0) continue;
+      const p = i * 3;
+      const ground = world.groundAt(pos[p], pos[p + 2]) + 0.004;
+      if (!(pos[p + 1] < ground)) continue; // also when there is no ground there
+      const e = 0.3;
+      const gx = (world.groundAt(pos[p] + e, pos[p + 2]) + 0.004 - ground) / e;
+      const gz = (world.groundAt(pos[p], pos[p + 2] + e) + 0.004 - ground) / e;
+      pos[p + 1] = ground;
+      if (Number.isNaN(gx + gz)) continue;
+      const ny = 1 / Math.hypot(gx, 1, gz);
+      const into = (vel[p + 1] - gx * vel[p] - gz * vel[p + 2]) * ny;
+      if (into < 0) {
+        const back = -into * 1.22 * ny;
+        vel[p] -= gx * back;
+        vel[p + 1] += back;
+        vel[p + 2] -= gz * back;
+      }
+      vel[p] *= rub;
+      vel[p + 1] *= rub;
+      vel[p + 2] *= rub;
+    }
   }
 
   /** `drag` pulls towards the wind, `fall` is the settling acceleration, `growth` how much a puff swells. */
@@ -353,18 +389,27 @@ export class SnowSpray {
   }
 }
 
-const MAX_CHUNKS = IS_MOBILE ? 90 : 260;
+const MAX_CHUNKS = IS_MOBILE ? 120 : 400;
+const CHUNK_LIFE = 14;
+/** Packed snow and rock, kg/m³. */
+const SNOW_DENSITY = 380;
+const ROCK_DENSITY = 2600;
+const SNOW_TINT = new Color(1, 1, 1);
 
-/** Clods broken loose by the edges. They tumble, settle beside the track and slowly melt in. */
+/**
+ * Clods broken loose by the edges, and splinters of rock. With PhysX each one is a rigid body: it bounces, rolls on
+ * down the slope, runs into the others and into the skier. Without it they tumble a little and settle.
+ */
 export class SnowChunks {
   readonly mesh: InstancedMesh;
-  private readonly pos = new Float32Array(MAX_CHUNKS * 3);
-  private readonly vel = new Float32Array(MAX_CHUNKS * 3);
-  private readonly spin = new Float32Array(MAX_CHUNKS * 3);
+  private readonly pos = Array.from({ length: MAX_CHUNKS }, () => new Vector3());
+  private readonly vel = Array.from({ length: MAX_CHUNKS }, () => new Vector3());
+  private readonly spin = Array.from({ length: MAX_CHUNKS }, () => new Vector3());
   private readonly quat = Array.from({ length: MAX_CHUNKS }, () => new Quaternion());
-  private readonly shape = new Float32Array(MAX_CHUNKS * 3);
+  private readonly shape = Array.from({ length: MAX_CHUNKS }, () => new Vector3());
   private readonly age = new Float32Array(MAX_CHUNKS).fill(1e9);
   private readonly resting = new Uint8Array(MAX_CHUNKS);
+  private world: PhysxWorld | null = null;
   private cursor = 0;
   private readonly m = new Matrix4();
   private readonly dq = new Quaternion();
@@ -372,7 +417,7 @@ export class SnowChunks {
   private readonly s = new Vector3();
 
   constructor(private readonly field: TerrainField) {
-    let geo: BufferGeometry = new IcosahedronGeometry(1, 3);
+    let geo: BufferGeometry = new IcosahedronGeometry(1, 2);
     const p = geo.getAttribute('position');
     for (let i = 0; i < p.count; i++) {
       this.v.fromBufferAttribute(p, i);
@@ -384,53 +429,84 @@ export class SnowChunks {
     geo.deleteAttribute('uv');
     geo = mergeVertices(geo, 1e-3); // shared corners, or the clods would look cut from glass
     geo.computeVertexNormals();
-    this.mesh = new InstancedMesh(geo, new MeshStandardMaterial({ color: 0xf6f9fd, roughness: 1, envMapIntensity: 1.9, emissive: 0x8ea4bf, emissiveIntensity: 0.22 }), MAX_CHUNKS);
+    // Light passes through a lump of snow, so the side turned away from the sun glows instead of going dark.
+    const material = new MeshStandardMaterial({ color: 0xf6f9fd, roughness: 1, envMapIntensity: 1.9, emissive: 0xb4c6dc, emissiveIntensity: 0.85 });
+    material.onBeforeCompile = (shader) => {
+      shader.fragmentShader = shader.fragmentShader.replace('#include <emissivemap_fragment>', 'totalEmissiveRadiance *= vColor.rgb * vColor.rgb;');
+    };
+    this.mesh = new InstancedMesh(geo, material, MAX_CHUNKS);
     this.mesh.frustumCulled = false;
     this.m.makeScale(0, 0, 0);
-    for (let i = 0; i < MAX_CHUNKS; i++) this.mesh.setMatrixAt(i, this.m);
+    for (let i = 0; i < MAX_CHUNKS; i++) {
+      this.mesh.setMatrixAt(i, this.m);
+      this.mesh.setColorAt(i, SNOW_TINT);
+    }
   }
 
-  emit(x: number, y: number, z: number, vx: number, vy: number, vz: number, size: number): void {
+  useWorld(world: PhysxWorld | null): void {
+    if (this.world) this.pos.forEach((_, i) => this.world!.dropClod(i));
+    this.world = world;
+    this.resting.fill(1); // whatever lies around stays where it is
+    // Making the bodies takes a moment, which must not fall into the first hard stop.
+    this.s.setScalar(0.02);
+    this.v.set(0, 0, 0);
+    if (world) this.pos.forEach((_, i) => world.throwClod(i, this.v, this.v, this.v, this.s, SNOW_DENSITY));
+    if (world) this.pos.forEach((_, i) => world.dropClod(i));
+  }
+
+  /** `size` in metres; `tint` for anything but snow. */
+  emit(x: number, y: number, z: number, vx: number, vy: number, vz: number, size: number, tint?: Color): void {
     const i = this.cursor;
     this.cursor = (this.cursor + 1) % MAX_CHUNKS;
     const r = (): number => Math.random() - 0.5;
-    this.pos.set([x + r() * 0.1, y, z + r() * 0.1], i * 3);
-    this.vel.set([vx + r() * 1.6, vy + Math.random() * 0.9, vz + r() * 1.6], i * 3);
-    this.spin.set([r() * 24, r() * 24, r() * 24], i * 3);
+    const pos = this.pos[i].set(x + r() * 0.1, y, z + r() * 0.1);
+    const vel = this.vel[i].set(vx + r() * 1.6, vy + Math.random() * 0.9, vz + r() * 1.6);
+    const spin = this.spin[i].set(r() * 24, r() * 24, r() * 24);
     const k = size * (0.45 + Math.random() ** 2 * 1.5);
-    this.shape.set([k * (0.8 + Math.random() * 0.5), k * (0.6 + Math.random() * 0.4), k * (0.8 + Math.random() * 0.5)], i * 3);
+    this.shape[i].set(k * (0.8 + Math.random() * 0.5), k * (0.6 + Math.random() * 0.4), k * (0.8 + Math.random() * 0.5));
     this.age[i] = 0;
     this.resting[i] = 0;
+    this.quat[i].identity();
+    this.mesh.setColorAt(i, tint ?? SNOW_TINT);
+    if (this.mesh.instanceColor) this.mesh.instanceColor.needsUpdate = true;
+    if (!this.world) return;
+    pos.y += this.shape[i].y;
+    // A box a little smaller than the lump: it rolls over its corners the way a real one does.
+    this.world.throwClod(i, pos, vel, spin, this.s.copy(this.shape[i]).multiplyScalar(0.82), tint ? ROCK_DENSITY : SNOW_DENSITY);
+  }
+
+  /** Flight and settling without PhysX. */
+  private tumble(i: number, dt: number): void {
+    const pos = this.pos[i];
+    const vel = this.vel[i];
+    const spin = this.spin[i];
+    vel.y -= 9.81 * dt;
+    pos.addScaledVector(vel, dt);
+    const ground = this.field.height(pos.x, pos.z) + this.shape[i].y * 0.45;
+    if (pos.y < ground) {
+      pos.y = ground;
+      vel.set(vel.x * 0.62, Math.abs(vel.y) * 0.18, vel.z * 0.62);
+      spin.multiplyScalar(0.7);
+      if (vel.length() < 0.35) this.resting[i] = 1;
+    }
+    const w = spin.length();
+    if (w > 0.01) this.quat[i].premultiply(this.dq.setFromAxisAngle(this.v.copy(spin).divideScalar(w), w * dt));
   }
 
   update(dt: number, eye: Vector3): void {
     for (let i = 0; i < MAX_CHUNKS; i++) {
-      if (this.age[i] > 14) continue;
+      if (this.age[i] > CHUNK_LIFE) continue;
       this.age[i] += dt;
-      const p = i * 3;
+      if (this.age[i] > CHUNK_LIFE) this.world?.dropClod(i);
       if (!this.resting[i]) {
-        this.vel[p + 1] -= 9.81 * dt;
-        for (let k = 0; k < 3; k++) this.pos[p + k] += this.vel[p + k] * dt;
-        const ground = this.field.height(this.pos[p], this.pos[p + 2]);
-        const radius = this.shape[p + 1] * 0.45;
-        if (this.pos[p + 1] < ground + radius) {
-          this.pos[p + 1] = ground + radius;
-          this.vel[p + 1] = Math.abs(this.vel[p + 1]) * 0.18;
-          this.vel[p] *= 0.62;
-          this.vel[p + 2] *= 0.62;
-          for (let k = 0; k < 3; k++) this.spin[p + k] *= 0.7;
-          if (Math.hypot(this.vel[p], this.vel[p + 1], this.vel[p + 2]) < 0.35) this.resting[i] = 1;
-        }
-        this.v.set(this.spin[p], this.spin[p + 1], this.spin[p + 2]);
-        const w = this.v.length();
-        if (w > 0.01) this.quat[i].premultiply(this.dq.setFromAxisAngle(this.v.divideScalar(w), w * dt));
+        if (!this.world) this.tumble(i, dt);
+        else if (!this.world.readClod(i, this.pos[i], this.quat[i])) this.resting[i] = 1;
       }
-      const melt = clamp((14 - this.age[i]) / 3, 0, 1);
-      this.v.set(this.pos[p], this.pos[p + 1], this.pos[p + 2]);
+      const melt = clamp((CHUNK_LIFE - this.age[i]) / 3, 0, 1);
       // A clod flying into the lens would fill the picture like a boulder.
-      const clear = smoothstep(0.7, 1.7, this.v.distanceTo(eye));
-      this.s.set(this.shape[p], this.shape[p + 1], this.shape[p + 2]).multiplyScalar(melt * clear);
-      this.mesh.setMatrixAt(i, this.m.compose(this.v, this.quat[i], this.s));
+      const clear = smoothstep(0.7, 1.7, this.pos[i].distanceTo(eye));
+      this.s.copy(this.shape[i]).multiplyScalar(melt * clear);
+      this.mesh.setMatrixAt(i, this.m.compose(this.pos[i], this.quat[i], this.s));
     }
     this.mesh.instanceMatrix.needsUpdate = true;
   }
