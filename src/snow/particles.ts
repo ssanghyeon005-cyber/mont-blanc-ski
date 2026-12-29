@@ -454,14 +454,14 @@ export class SnowChunks {
     if (world) this.pos.forEach((_, i) => world.dropClod(i));
   }
 
-  /** `size` in metres; `tint` for anything but snow. */
-  emit(x: number, y: number, z: number, vx: number, vy: number, vz: number, size: number, tint?: Color): void {
+  /** `size` in metres; `tint` for anything but snow; `wild` = how far the speeds scatter. */
+  emit(x: number, y: number, z: number, vx: number, vy: number, vz: number, size: number, tint?: Color, wild = 1): void {
     const i = this.cursor;
     this.cursor = (this.cursor + 1) % MAX_CHUNKS;
     const r = (): number => Math.random() - 0.5;
     const pos = this.pos[i].set(x + r() * 0.1, y, z + r() * 0.1);
-    const vel = this.vel[i].set(vx + r() * 1.6, vy + Math.random() * 0.9, vz + r() * 1.6);
-    const spin = this.spin[i].set(r() * 24, r() * 24, r() * 24);
+    const vel = this.vel[i].set(vx + r() * 1.6 * wild, vy + Math.random() * 0.9 * wild, vz + r() * 1.6 * wild);
+    const spin = this.spin[i].set(r() * 24 * wild, r() * 24 * wild, r() * 24 * wild);
     const k = size * (0.45 + Math.random() ** 2 * 1.5);
     this.shape[i].set(k * (0.8 + Math.random() * 0.5), k * (0.6 + Math.random() * 0.4), k * (0.8 + Math.random() * 0.5));
     this.age[i] = 0;

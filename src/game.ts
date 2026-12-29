@@ -154,12 +154,13 @@ export class Game implements GameActions {
     const yaw = Math.hypot(gx, gz) > 0.3 ? Math.atan2(gx, gz) : 0;
     Object.assign(s, createSkierState(), {
       started: s.started, camModeIndex: s.camModeIndex, zoneIndex: index,
-      skiYaw: yaw, startAlt: t.y, slopeDeg: t.slopeDeg, surface: t.surface,
+      skiYaw: yaw, course: yaw, startAlt: t.y, slopeDeg: t.slopeDeg, surface: t.surface,
       // Keep the vectors other modules already hold.
       pos: s.pos.set(x, t.y, z),
       vel: s.vel.set(-Math.sin(yaw) * 1.6, 0, -Math.cos(yaw) * 1.6),
       groundNormal: s.groundNormal.set(t.nx, t.ny, t.nz),
     });
+    this.physics.reset();
     this.fx.reset();
     layOldTracks(this.field, this.tracks, x, z, index);
     this.cameraRig.reset();

@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { Quaternion, Vector3 } from 'three';
-import type { PhysxWorld } from '../src/physx/world';
+import type { PhysxWorld, Stance } from '../src/physx/world';
 import type { TerrainField } from '../src/terrain/terrainField';
 import { physxInNode } from './physxInNode';
 
@@ -58,6 +58,25 @@ describe('PhysX world', () => {
     world.step(new Vector3(), 1 / 80, new Vector3());
     expect(world.groundAt(3.3, -7.7)).toBeCloseTo(field.height(3.3, -7.7), 2);
     expect(world.groundAt(900, 900)).toBeNaN();
+  });
+
+  it('a ski pressed into the snow is held by it, and one over a hollow is not', () => {
+    const stance = (): Stance => ({
+      fwd: new Vector3(0, 0, -1), right: new Vector3(1, 0, 0), up: new Vector3(0, 1, 0), roll: 0, turn: 0, down: true, press: [6, 12], load: [0, 0],
+    });
+    const settle = (field: TerrainField): Stance => {
+      world.useField(field);
+      world.place(0, 0.25, 0);
+      const s = stance();
+      for (let i = 0; i < 40; i++) world.step(new Vector3(), 1 / 80, new Vector3(), 9.81, s);
+      return s;
+    };
+    const flat = settle(slope(0));
+    expect(flat.load[0]).toBeCloseTo(6, 0);
+    expect(flat.load[1]).toBeCloseTo(12, 0);
+    // Ground only under the left ski.
+    const ledge = settle({ height: (x: number) => (x > 0.05 ? -20 : 0) } as unknown as TerrainField);
+    expect(ledge.load[1]).toBeLessThan(1);
   });
 
   it('a very fast skier neither falls through a wall nor trips on level ground', () => {

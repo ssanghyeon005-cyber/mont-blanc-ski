@@ -11,13 +11,21 @@ export function createSkierState() {
     pos: new Vector3(),
     vel: new Vector3(),
     skiYaw: 0,
+    /** Direction of travel as the body feels it, without the kicks of single ledges. */
+    course: 0,
     edgeAngle: 0,
     grounded: true,
     airTime: 0,
+    /** 0 riding, 1 well into a fall. Brushing the wall on the way down does not end it. */
+    falling: 0,
     popCharge: 0,
     tuck: 0,
     floatAmt: 0,
     brakeAmt: 0,
+    /** Extra yaw of the skis while they are thrown sideways to brake. */
+    twist: 0,
+    /** How hard the snow holds against the left and right ski: 1 = standing evenly on the flat, 0 = in the air. */
+    skiLoad: [1, 1] as [number, number],
     poleCooldown: 0,
     poleAnim: 0,
     poleSide: 1,

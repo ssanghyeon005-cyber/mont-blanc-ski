@@ -4,7 +4,7 @@ import { InputState } from '../src/input/input';
 import { SkiPhysics } from '../src/skier/physics';
 import { createSkierState } from '../src/skier/state';
 import type { TerrainField, TerrainSample } from '../src/terrain/terrainField';
-import { DEG2RAD, RAD2DEG } from '../src/core/math';
+import { DEG2RAD, RAD2DEG, wrapAngle } from '../src/core/math';
 import type { Settings } from '../src/ui/settings';
 import type { PhysxWorld } from '../src/physx/world';
 import { physxInNode } from './physxInNode';
@@ -249,6 +249,49 @@ describe.each(['PhysX', 'built-in engine'])('%s', (engine) => {
       const ride = hill(ramp(-20));
       ride.run(3);
       expect(ride.skier.vel.length()).toBeLessThan(9.81 * Math.sin(20 * DEG2RAD) * 3 * 0.85);
+    });
+
+    it('landing crooked, the skis come round smoothly instead of snapping into the way of travel', () => {
+      const h = hill((z) => (z > -1 ? 0 : z > -5 ? (z + 1) * 7 : -28 + (z + 5) * 0.7));
+      push(h, 14, 0);
+      h.skier.skiYaw = 1.3;
+      let last = h.skier.skiYaw;
+      let fastest = 0;
+      h.run(6, () => {
+        fastest = Math.max(fastest, Math.abs(wrapAngle(h.skier.skiYaw - last)) * 80);
+        last = h.skier.skiYaw;
+      });
+      expect(fastest).toBeLessThan(2.4);
+      expect(Math.abs(h.skier.skiYaw)).toBeLessThan(0.35);
+      expect(h.skier.vel.length()).toBeGreaterThan(18);
+    });
+
+    it('the skis feel the weight: evenly on the flat, not at all in the air, hard in a landing', () => {
+      const h = hill(ramp(0));
+      h.run(1);
+      for (const load of h.skier.skiLoad) expect(load).toBeCloseTo(1, 0);
+      const jump = hill(ramp(-15));
+      push(jump, 14, -15);
+      jump.run(0.5);
+      launch(jump);
+      jump.run(0.4);
+      for (const load of jump.skier.skiLoad) expect(load).toBeLessThan(0.1);
+      let most = 0;
+      jump.run(4, () => void (most = Math.max(most, ...jump.skier.skiLoad)));
+      expect(most).toBeGreaterThan(1.6);
+    });
+
+    it('in a turn the outer ski carries more', () => {
+      const h = hill(ramp(-15));
+      push(h, 16, -15);
+      h.input.keys.add('KeyA');
+      let left = 0;
+      let right = 0;
+      h.run(1, () => {
+        left += h.skier.skiLoad[0];
+        right += h.skier.skiLoad[1];
+      });
+      expect(right).toBeGreaterThan(left * 1.3);
     });
 
     it('the turn begun on the snow carries on and dies away', () => {

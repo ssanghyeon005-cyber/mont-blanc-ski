@@ -1,9 +1,10 @@
 import { Euler, Matrix4, Vector3, type PerspectiveCamera, type Vector4 } from 'three';
 import { CAM_MODES } from '../config';
 import { approach, clamp, lerp, smoothstep, wrapAngle } from '../core/math';
-import { SKI_STANCE, brakeTwist } from '../snow/snowFx';
+import { SKI_STANCE } from '../snow/snowFx';
 import type { TerrainField } from '../terrain/terrainField';
 import type { SkierRig } from './equipment';
+import { skiRoll } from './physics';
 import type { SkierState } from './state';
 import { SURFACE_PHYSICS } from './surfaces';
 
@@ -15,6 +16,15 @@ export class CameraRig {
   private eye = 1.72;
   private roll = 0;
   private slopePitch = -0.18;
+  /** Angle between the way of travel and the skis, and how far towards it the eyes turn. */
+  private drift = 0;
+  private share = 0.65;
+  private backwards = false;
+  /** Angle between the eyes and the skis, and how fast it changes, rad/s. */
+  private aside = 0;
+  private turning = 0;
+  /** 1 while the eyes are held still in a fall, and for a moment after it. */
+  private calm = 0;
   /** 0 on the snow, 1 once a real fall is under way: hops off rollers barely count. */
   private flight = 0;
   /** Landing jolt as the head feels it: the legs take the sharp edge off. */
@@ -44,6 +54,11 @@ export class CameraRig {
   reset(): void {
     this.skier.viewYaw = this.skier.skiYaw;
     this.blur = 0;
+    this.drift = 0;
+    this.turning = 0;
+    this.aside = 0;
+    this.calm = 0;
+    this.backwards = false;
     this.legs = 0;
     this.lastBump = null;
     this.flight = 0;
@@ -122,11 +137,23 @@ export class CameraRig {
     const path = lerp(Math.asin(clamp(fwd.y, -0.95, 0.95)), heading, moving);
     const pitch = s.grounded ? clamp(path * 0.8 - 0.06, -0.92, 0.42) : clamp(path * 0.86 - 0.04, -1.15, 0.6);
     this.slopePitch = approach(this.slopePitch, pitch, dt * (s.grounded ? lerp(5, 3, this.flight) : 4));
-    let drift = flat > 0.5 ? wrapAngle(Math.atan2(-s.vel.x, -s.vel.z) - s.skiYaw) : 0;
-    if (s.grounded && Math.abs(drift) > 1.9) drift = 0; // sliding backwards
-    const aim = s.skiYaw + clamp(drift * smoothstep(2, 9, flat) * (s.grounded ? 0.65 : 0.8) + s.edgeAngle * 0.16 * speedNorm, -1.6, 1.6);
-    const turn = wrapAngle(aim - s.viewYaw) * Math.min(1, dt * lerp(12, 4.5, this.flight));
-    s.viewYaw += clamp(turn, -2.6 * dt, 2.6 * dt); // never faster than a head turns
+    // Counted on from the last frame, or falling backwards the eyes would flip from one shoulder to the other.
+    this.drift += wrapAngle(s.course - s.skiYaw - this.drift);
+    if (Math.abs(this.drift) > Math.PI + 0.5) this.drift = wrapAngle(this.drift);
+    const off = Math.abs(this.drift);
+    const still = Math.max(this.flight, s.falling, smoothstep(0.55, 0.85, -s.vel.y / Math.max(speed, 8)));
+    const calm = (this.calm = approach(this.calm, still, dt * (still > this.calm ? 8 : 1.5)));
+    // Slipping back off a climb the eyes stay on the slope ahead; faster than that they keep to the way of travel.
+    if (s.grounded && off > 1.9 && speed < 6 && calm < 0.1) this.backwards = true;
+    else if (off < 1.5 || speed > 9 || calm > 0.3) this.backwards = false;
+    this.share = approach(this.share, this.backwards ? 0 : lerp(0.65, 0.8, calm) * smoothstep(2, 9, flat), dt * 6);
+    const glance = clamp(this.drift * this.share + s.edgeAngle * 0.16 * speedNorm, -1.6, 1.6);
+    // The eyes turn along with the skis, and look aside from there smoothly and never fast. Down a face hardly at
+    // all: knocks from the wall must not swing the view.
+    const limit = lerp(2.4, 0.55, calm);
+    this.turning = approach(this.turning, clamp((glance - this.aside) * lerp(12, 3, calm), -limit, limit), dt * lerp(30, 7, calm));
+    this.aside += this.turning * dt;
+    s.viewYaw = s.skiYaw + this.aside;
     this.roll = approach(this.roll, s.edgeAngle * cam.rollScale * (0.45 + 0.55 * speedNorm), dt * 8.5);
 
     const lean = this.roll * 0.55 - shakeX;
@@ -151,12 +178,13 @@ export class CameraRig {
     right.crossVectors(fwd, n).normalize();
     back.crossVectors(right, n).normalize();
     rig.skiPivot.quaternion.setFromRotationMatrix(this.basis.makeBasis(right, n, back));
-    rig.skiPivot.rotateY(brakeTwist(s) + s.switchSpin);
+    rig.skiPivot.rotateY(s.twist + s.switchSpin);
+    const roll = skiRoll(s);
     for (const ski of [rig.leftSki, rig.rightSki]) {
-      ski.rotation.z = s.edgeAngle * 0.8;
+      ski.rotation.z = roll;
       ski.rotation.x = s.floatAmt * 0.12;
       // Rolling onto the edge would push half the ski under the trench floor.
-      ski.position.y = Math.abs(Math.sin(s.edgeAngle)) * 0.035;
+      ski.position.y = Math.abs(Math.sin(roll)) * 0.04;
     }
 
     // There is no torso, so over the shoulder the sleeves would end in mid-air.

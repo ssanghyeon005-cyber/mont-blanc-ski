@@ -63,7 +63,7 @@ export function layOldTracks(field: TerrainField, tracks: TrackField, x0: number
       const soft = surface === 'powder' ? 1 : surface === 'crust' ? 0.35 : 0.12;
       const depth = (0.03 + 0.045 * pressure) * soft * Math.min(1, i / 12);
       // Forward is (hx, hz); its right-hand side is (-hz, hx).
-      const place = { fx: hx, fz: hz, dx: 0, dz: 0, bermL: 0, bermR: 0, tilt: 0 };
+      const place = { fx: hx, fz: hz, dx: 0, dz: 0, bermL: 0, bermR: 0, tilt: 0, turn: 0, plough: 0 };
       if (onFoot) {
         const side = (i & 1 ? 1 : -1) * (0.11 + 0.03 * hash2(i, k));
         stamps.push({ ...place, x: x - hz * side, z: z + hx * side, halfLength: 0.15, halfWidth: 0.052, depth: 0.075 * soft + 0.012, bermL: 0.012 * soft, bermR: 0.012 * soft, churn: 0.35 * soft });

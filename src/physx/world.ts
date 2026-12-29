@@ -1,5 +1,5 @@
 import type PhysXModule from 'physx-js-webidl';
-import { Vector3, type Quaternion } from 'three';
+import { Matrix4, Quaternion, Vector3 } from 'three';
 import type { TerrainField } from '../terrain/terrainField';
 
 type Px = Awaited<ReturnType<typeof PhysXModule>>;
@@ -28,11 +28,40 @@ const SKIER_MASS = 78;
 /** How far ahead contacts are found, metres: with it nothing fast slips through the snow between two steps. */
 const SKIER_REACH = 0.2;
 const CLOD_REACH = 0.1;
+const SKI_REACH = 0.05;
 
 /** Collision groups: what a thing is, and what it runs into. */
 const TERRAIN = 1;
 const SKIER = 2;
 const CLOD = 4;
+const SKI = 8;
+
+/** A ski as PhysX sees it: a thin board (half sizes in metres), with half of the skier standing on it. */
+const BOARD = { across: 0.05, thick: 0.012, along: 0.82 };
+/** Middle of a ski to the middle between both, metres. */
+export const SKI_STANCE = 0.155;
+
+/** How the skier stands on the snow in one step, and what the snow answers. */
+export interface Stance {
+  /** The skis' own axes: ahead, to the right, and square to the snow. */
+  readonly fwd: Vector3;
+  readonly right: Vector3;
+  readonly up: Vector3;
+  /** Sideways roll onto the edges, and turning speed on the snow (left positive). */
+  roll: number;
+  turn: number;
+  /** False in the air: the skis just hang below the skier. */
+  down: boolean;
+  /** How hard each leg pushes its ski into the snow, left and right, m/s². */
+  readonly press: [number, number];
+  /** Filled in by the step: how hard the snow pushed back, m/s². 0 = that ski touches nothing. */
+  readonly load: [number, number];
+}
+
+/** How far a ski gets away from the foot above it, metres. */
+const LEG_REACH = 0.12;
+const AHEAD = new Vector3(0, 0, 1);
+const ROLLED = new Quaternion();
 
 /**
  * NVIDIA PhysX, compiled to WebAssembly. It owns gravity, motion and collisions of the skier and of every clod of
@@ -59,6 +88,13 @@ export class PhysxWorld {
   private readonly vec: InstanceType<Px['PxVec3']>;
   private readonly pose: InstanceType<Px['PxTransform']>;
   private readonly upright: InstanceType<Px['PxQuat']>;
+  /** Left and right ski, with their speed square to the snow. */
+  private readonly skis: { body: Body; sink: number }[] = [];
+  private readonly turned: InstanceType<Px['PxQuat']>;
+  private readonly basis = new Matrix4();
+  private readonly attitude = new Quaternion();
+  private readonly spot = new Vector3();
+  private readonly back = new Vector3();
   private readonly clods: { body: Body; shape: Shape; inScene: boolean }[] = [];
 
   /** Downloads and starts the engine (about 2 MB). `options` is for tests, which have no server to fetch from. */
@@ -88,6 +124,7 @@ export class PhysxWorld {
 
     this.vec = new px.PxVec3(0, 0, 0);
     this.upright = new px.PxQuat(0, 0, 0, 1);
+    this.turned = new px.PxQuat(0, 0, 0, 1);
     this.pose = new px.PxTransform(this.vec, this.upright);
     this.shapeFlags = new px.PxShapeFlags(px.PxShapeFlagEnum.eSIMULATION_SHAPE);
     // Gliding, edging and braking are the skis' business, so the skier's body itself slides freely.
@@ -108,6 +145,24 @@ export class PhysxWorld {
     const lock = px.PxRigidDynamicLockFlagEnum;
     for (const axis of [lock.eLOCK_ANGULAR_X, lock.eLOCK_ANGULAR_Y, lock.eLOCK_ANGULAR_Z]) this.skier.setRigidDynamicLockFlag(axis, true);
     this.scene.addActor(this.skier);
+
+    const board = new px.PxBoxGeometry(BOARD.across, BOARD.thick, BOARD.along);
+    for (let i = 0; i < 2; i++) {
+      const body = this.physics.createRigidDynamic(this.at(0, 0, 0));
+      body.attachShape(this.shape(board, slick, SKI, TERRAIN | CLOD, SKI_REACH));
+      body.setMass(SKIER_MASS / 2);
+      // The legs hold the ski: a push at the tip lifts it without twisting it away.
+      body.setMassSpaceInertiaTensor(this.xyz(1e5, 1e5, 1e5));
+      body.setActorFlag(px.PxActorFlagEnum.eDISABLE_GRAVITY, true); // the skier's weight arrives through the legs
+      body.setRigidBodyFlag(px.PxRigidBodyFlagEnum.eENABLE_SPECULATIVE_CCD, true);
+      body.setLinearDamping(0);
+      body.setAngularDamping(0);
+      body.setMaxLinearVelocity(400);
+      body.setMaxDepenetrationVelocity(3);
+      body.setSleepThreshold(0);
+      this.scene.addActor(body);
+      this.skis.push({ body, sink: 0 });
+    }
   }
 
   private shape(
@@ -218,7 +273,7 @@ export class PhysxWorld {
     const meshFlags = new px.PxMeshGeometryFlags(0);
     const geometry = new px.PxHeightFieldGeometry(heightField, meshFlags, step, CELL, CELL);
     const actor = physics.createRigidStatic(this.at(ix * SIDE, middle, iz * SIDE));
-    const shape = this.shape(geometry, this.ground, TERRAIN, SKIER | CLOD, 0.02);
+    const shape = this.shape(geometry, this.ground, TERRAIN, SKIER | CLOD | SKI, 0.02);
     actor.attachShape(shape);
     shape.release();
     px.destroy(geometry);
@@ -291,20 +346,80 @@ export class PhysxWorld {
     }
     this.foot.set(x, y, z);
     this.skier.setGlobalPose(this.at(x, y, z), true);
+    for (const ski of this.skis) {
+      ski.sink = 0;
+      ski.body.setGlobalPose(this.at(x, y, z), true);
+    }
+  }
+
+  /**
+   * Sets both skis under the skier and lets the legs push them down. Along the snow they go where the skier goes;
+   * square to it PhysX decides, so a ski hangs over a hollow, rides up a bump and is hit hard by a landing.
+   */
+  private setSkis(vel: Vector3, dt: number, stance: Stance): void {
+    const { fwd, right, up, press } = stance;
+    const { spot, back, foot, pose, turned } = this;
+    this.attitude.setFromRotationMatrix(this.basis.makeBasis(right, up, back.copy(fwd).negate()));
+    this.attitude.multiply(ROLLED.setFromAxisAngle(AHEAD, stance.roll));
+    const { x, y, z, w } = this.attitude;
+    turned.x = x;
+    turned.y = y;
+    turned.z = z;
+    turned.w = w;
+    const flat = vel.dot(up);
+    this.skis.forEach((ski, i) => {
+      const { body } = ski;
+      const side = (i ? 1 : -1) * SKI_STANCE;
+      spot.copy(foot).addScaledVector(up, BOARD.thick - FOOT_RADIUS).addScaledVector(right, side);
+      let off = 0;
+      if (stance.down) {
+        const { p } = body.getGlobalPose();
+        off = (p.x + this.origin.x - spot.x) * up.x + (p.y + this.origin.y - spot.y) * up.y + (p.z + this.origin.z - spot.z) * up.z;
+        off = Math.min(LEG_REACH, Math.max(-LEG_REACH, off));
+      } else {
+        ski.sink = flat;
+      }
+      spot.addScaledVector(up, off);
+      pose.q = turned;
+      body.setGlobalPose(this.at(spot.x, spot.y, spot.z), true);
+      pose.q = this.upright;
+      ski.sink = Math.min(Math.max(ski.sink, -90), 4) - (stance.down ? press[i] * dt : 0);
+      const lift = ski.sink - flat;
+      // Turning, each ski also swings around the point between the two.
+      const swing = stance.turn * side;
+      body.setLinearVelocity(
+        this.xyz(vel.x + up.x * lift + fwd.x * swing, vel.y + up.y * lift + fwd.y * swing, vel.z + up.z * lift + fwd.z * swing), true,
+      );
+      body.setAngularVelocity(this.xyz(up.x * stance.turn, up.y * stance.turn, up.z * stance.turn), true);
+    });
+  }
+
+  /** What the snow did to the skis in the last step. */
+  private feelSkis(dt: number, stance: Stance): void {
+    const { up, load } = stance;
+    this.skis.forEach((ski, i) => {
+      const v = ski.body.getLinearVelocity();
+      const now = v.x * up.x + v.y * up.y + v.z * up.z;
+      load[i] = Math.max(0, now - ski.sink) / dt;
+      ski.sink = now;
+    });
   }
 
   /**
    * Moves everything on by `dt`; `gravity` is what pulls the skier, the snow always feels the real one. `vel` goes in as the skier wants to move and comes out as PhysX lets them.
    * Returns how much speed the ground took up, m/s, with its direction in `push`; 0 when nothing was touched.
+   * With a `stance` the skis are pressed into the snow as well. They only feel: nothing they do moves the skier.
    */
-  step(vel: Vector3, dt: number, push: Vector3, gravity = GRAVITY): number {
+  step(vel: Vector3, dt: number, push: Vector3, gravity = GRAVITY, stance?: Stance): number {
     const { skier, scene, foot } = this;
     this.clock += dt;
     this.follow(vel);
     skier.setLinearVelocity(this.xyz(vel.x, vel.y, vel.z), true);
     if (gravity !== GRAVITY) skier.addForce(this.xyz(0, GRAVITY - gravity, 0), this.px.PxForceModeEnum.eACCELERATION, true);
+    if (stance) this.setSkis(vel, dt, stance);
     scene.simulate(dt);
     scene.fetchResults(true);
+    if (stance) this.feelSkis(dt, stance);
     const v = skier.getLinearVelocity();
     push.set(v.x - vel.x, v.y - vel.y + gravity * dt, v.z - vel.z);
     vel.set(v.x, v.y, v.z);
@@ -325,7 +440,7 @@ export class PhysxWorld {
     const box = new px.PxBoxGeometry(half.x, half.y, half.z);
     if (!clod) {
       const body = this.physics.createRigidDynamic(this.at(pos.x, pos.y, pos.z));
-      const shape = this.shape(box, this.snow, CLOD, TERRAIN | SKIER | CLOD, CLOD_REACH);
+      const shape = this.shape(box, this.snow, CLOD, TERRAIN | SKIER | CLOD | SKI, CLOD_REACH);
       body.attachShape(shape);
       body.setLinearDamping(0.12);
       body.setAngularDamping(0.6);
