@@ -34,7 +34,9 @@ void main() {
   // Meet the fogged horizon of the terrain without a seam.
   float sunSide = pow(sunDot, 5.0) * (1.0 - uStorm * 0.9);
   vec3 fogCol = mix(uFogColor, uSunColor * 1.02, 0.45 * sunSide);
-  sky = mix(sky, fogCol, exp(-max(dir.y + 0.01, 0.0) * 17.0));
+  // Pale at the rim, and a soft veil of the same light some way up.
+  float rim = max(dir.y + 0.01, 0.0);
+  sky = mix(sky, fogCol, 0.84 * exp(-rim * 19.0) + 0.16 * exp(-rim * 6.0));
 #ifdef ENVIRONMENT
   // Below the horizon there is snow: bright towards the sun's side of the valley, blue away from it.
   vec3 snowfield = uSunColor * uSunIntensity * max(uSunDir.y, 0.0) * 0.62 * mix(1.0, 0.45, uStorm) + uShadowSky * uShadowFill;
@@ -42,7 +44,7 @@ void main() {
 #endif
   sky *= SKY_GAIN;
 #ifndef ENVIRONMENT
-  sky = layerFog(sky, uCamPos + dir * 40000.0, underClouds());
+  if (dir.y < 0.0) sky = mix(sky, mistColor(dir), 0.5 * smoothstep(0.0, -0.05, dir.y));
 #endif
   gl_FragColor = vec4(sky, 1.0);
 }

@@ -23,5 +23,5 @@ void main() {
 
   float sun = map.z * smoothstep(-0.05, 0.10, dot(N, uSunDir)) * mix(1.0, 0.3, uStorm);
   vec3 col = alb * (uSunColor * uSunIntensity * max(dot(N, uSunDir), 0.0) * sun + uShadowSky * uShadowFill * (0.75 + 0.45 * N.y));
-  gl_FragColor = vec4(farHaze(col, vWorldPos), 1.0);
+  gl_FragColor = vec4(applyAtmosphere(col, vWorldPos), 1.0);
 }

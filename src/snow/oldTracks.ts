@@ -1,6 +1,6 @@
 import { hash2 } from '../core/noise';
 import type { TerrainField } from '../terrain/terrainField';
-import type { TrackField, TrenchPoint } from './trackField';
+import type { Stamp, TrackField } from './trackField';
 
 const SKIERS = 2;
 /** Climbers on foot, whose bootprints lead up the same slope. */
@@ -17,7 +17,7 @@ const HALF_STANCE = 0.17;
  * An untouched mountain looks like a render, a busy one does not look like Everest.
  */
 export function layOldTracks(field: TerrainField, tracks: TrackField, x0: number, z0: number, seed: number): void {
-  const segments: [TrenchPoint, TrenchPoint][] = [];
+  const stamps: Stamp[] = [];
   for (let k = 0; k < SKIERS + CLIMBERS; k++) {
     const onFoot = k >= SKIERS;
     const step = onFoot ? PACE : STEP;
@@ -39,7 +39,7 @@ export function layOldTracks(field: TerrainField, tracks: TrackField, x0: number
     let phase = rnd(3) * 6.28;
     const swing = 0.35 + 0.45 * rnd(4);
     const turnLength = 24 + 18 * rnd(5);
-    let prev: [TrenchPoint, TrenchPoint] | null = null;
+    let moved = false;
     for (let i = 0; i < MAX_POINTS; i++) {
       const e = 10;
       const gx = (field.macroHeight(x + e, z) - field.macroHeight(x - e, z)) / (2 * e);
@@ -62,27 +62,27 @@ export function layOldTracks(field: TerrainField, tracks: TrackField, x0: number
       const pressure = Math.abs(Math.sin(phase + 0.6)) * carving;
       const soft = surface === 'powder' ? 1 : surface === 'crust' ? 0.35 : 0.12;
       const depth = (0.03 + 0.045 * pressure) * soft * Math.min(1, i / 12);
-      const outer = Math.cos(phase) > 0;
-      const ski = (side: number): TrenchPoint => ({
-        x: x - hz * side, z: z + hx * side, rx: -hz, rz: hx,
-        halfWidth: 0.055 + 0.075 * pressure, depth,
-        bermL: depth * (outer ? 0.1 : 0.45) * (0.3 + pressure), bermR: depth * (outer ? 0.45 : 0.1) * (0.3 + pressure),
-        tilt: Math.cos(phase) * 0.6 * carving, churn: (0.15 + 0.4 * pressure) * soft,
-      });
+      // Forward is (hx, hz); its right-hand side is (-hz, hx).
+      const place = { fx: hx, fz: hz, dx: 0, dz: 0, bermL: 0, bermR: 0, tilt: 0 };
       if (onFoot) {
         const side = (i & 1 ? 1 : -1) * (0.11 + 0.03 * hash2(i, k));
-        const print = (along: number): TrenchPoint => ({
-          ...ski(side), x: x - hz * side + hx * along, z: z + hx * side + hz * along,
-          halfWidth: 0.055, depth: 0.075 * soft + 0.012, bermL: 0.012 * soft, bermR: 0.012 * soft, tilt: 0, churn: 0.35 * soft,
-        });
-        segments.push([print(-0.14), print(0.14)]);
+        stamps.push({ ...place, x: x - hz * side, z: z + hx * side, halfLength: 0.15, halfWidth: 0.052, depth: 0.075 * soft + 0.012, bermL: 0.012 * soft, bermR: 0.012 * soft, churn: 0.35 * soft });
+      } else {
+        // Yaw swings with sin(phase), so the turn, and the edge it needs, goes with its derivative.
+        const lean = Math.cos(phase) * carving;
+        for (const side of [-HALF_STANCE, HALF_STANCE]) {
+          const thrown = depth * 0.45 * Math.abs(lean);
+          stamps.push({
+            ...place, x: x - hz * side, z: z + hx * side, dx: moved ? hx * step : 0, dz: moved ? hz * step : 0, halfLength: 0.89, halfWidth: 0.071,
+            depth, tilt: Math.min(0.75 * Math.abs(lean), depth / 0.053) * (lean > 0 ? 1 : -1),
+            bermL: depth * 0.13 + (lean > 0 ? thrown : 0), bermR: depth * 0.13 + (lean > 0 ? 0 : thrown), churn: (0.1 + 0.3 * pressure) * soft,
+          });
+        }
+        moved = true;
       }
-      const now: [TrenchPoint, TrenchPoint] = [ski(-HALF_STANCE), ski(HALF_STANCE)];
-      if (prev && !onFoot) segments.push([prev[0], now[0]], [prev[1], now[1]]);
-      prev = now;
       x += hx * step;
       z += hz * step;
     }
   }
-  tracks.setOld(segments);
+  tracks.setOld(stamps);
 }

@@ -66,8 +66,8 @@ export class CameraRig {
     }
     this.legs = clamp(this.legs * Math.exp(-7 * dt), -0.28, 0.28);
 
-    const falling = s.grounded ? 0 : smoothstep(0.25, 1.4, s.airTime);
-    this.flight = approach(this.flight, falling, dt * (s.grounded ? 7 : 4));
+    const falling = s.grounded ? 0 : smoothstep(0.2, 0.95, s.airTime);
+    this.flight = approach(this.flight, falling, dt * (s.grounded ? 7 : 5.5));
     // On the snow the widening is spent by 120 km/h; a long fall goes on to twice that.
     // Landing at speed must not look like braking, so most of it stays on the snow too.
     const plunge = Math.max(this.flight * clamp((s.speedKmh - 70) / 150, 0, 1), 0.75 * clamp((s.speedKmh - 110) / 130, 0, 1));

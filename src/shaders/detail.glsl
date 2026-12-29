@@ -17,8 +17,8 @@ struct LayerWeights { float soft; float carved; float rock; };
 LayerWeights layerWeights(vec4 m) {
   float snow = 1.0 - m.z;
   LayerWeights w;
-  w.soft = snow * (1.35 - 0.9 * m.w) * (1.0 - 0.65 * m.x) * (1.0 - 0.8 * m.y);
-  w.carved = snow * min(1.0, 0.05 + 0.4 * smoothstep(0.48, 0.7, m.w) + 0.75 * m.x) * (1.0 - 0.72 * m.y);
+  w.soft = snow * (1.05 - 0.6 * m.w) * (1.0 - 0.65 * m.x) * (1.0 - 0.8 * m.y);
+  w.carved = snow * min(1.0, 0.03 + 0.14 * smoothstep(0.48, 0.7, m.w) + 0.26 * m.x) * (1.0 - 0.72 * m.y);
   w.rock = m.z;
   return w;
 }
@@ -36,11 +36,11 @@ vec4 trackAt(vec2 p, float lod) {
   if (nearW < 1.0) {
     vec2 b = (p - uTrackFarRect.xy) / uTrackFarRect.z;
     float farW = (1.0 - nearW) * (1.0 - smoothstep(0.42, 0.5, max(abs(b.x), abs(b.y))));
-    if (farW > 0.0) t += textureLod(uTrackFar, b + 0.5, max(0.0, lod - 3.5)) * farW;
+    if (farW > 0.0) t += textureLod(uTrackFar, b + 0.5, max(0.0, lod - log2(TRACK_FAR_TEXEL / TRACK_TEXEL))) * farW;
   }
   return t;
 }
 /** Signed displacement of a trench sample; berms never fill a neighbouring trench. */
 float trackHeight(vec4 t) {
-  return t.y * (1.0 - smoothstep(0.0, 0.05, t.x)) - t.x;
+  return t.y * (1.0 - smoothstep(0.0, 0.012, t.x)) - t.x;
 }

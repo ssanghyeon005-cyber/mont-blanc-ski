@@ -122,7 +122,7 @@ describe('uphill and downhill', () => {
 
   it('leaves the snow over a sharp crest and lands on the far side', () => {
     const h = hill((z) => (z > -20 ? 0 : (z + 20) * Math.tan(35 * DEG2RAD)));
-    push(h, 16, 0);
+    push(h, 22, 0); // the legs soak up the same crest at a gentler pace
     let air = 0;
     h.run(4, () => (air = Math.max(air, h.skier.airTime)));
     expect(air).toBeGreaterThan(0.3);
@@ -179,6 +179,58 @@ describe('uphill and downhill', () => {
     h.run(1.2);
     expect(h.skier.grounded).toBe(true);
     expect(h.skier.vel.length()).toBeLessThan(16);
+  });
+});
+
+describe('in the air', () => {
+  const launch = (h: ReturnType<typeof hill>): void => {
+    h.skier.pos.y += 60;
+    h.skier.grounded = false;
+    h.skier.vel.set(0, 0, -20);
+  };
+
+  it('steering does nothing without snow under the skis', () => {
+    const h = hill(ramp(-30));
+    launch(h);
+    h.input.keys.add('KeyA');
+    h.run(0.8);
+    expect(h.skier.grounded).toBe(false);
+    expect(h.skier.skiYaw).toBeCloseTo(0, 5);
+    expect(h.skier.edgeAngle).toBeCloseTo(0, 5);
+  });
+
+  it('the turn begun on the snow carries on, whatever the player steers, and dies away', () => {
+    const h = hill(ramp(-15));
+    push(h, 14, -15);
+    h.input.keys.add('KeyA');
+    h.run(0.8);
+    h.input.keys.clear();
+    h.input.keys.add('KeyD');
+    const start = h.skier.skiYaw;
+    launch(h);
+    h.run(0.4);
+    const early = h.skier.skiYaw - start;
+    h.run(0.4);
+    const late = h.skier.skiYaw - start - early;
+    expect(h.skier.grounded).toBe(false);
+    expect(early).toBeGreaterThan(0.1);
+    expect(late).toBeGreaterThan(0);
+    expect(late).toBeLessThan(early);
+  });
+
+  it('falling down a wall means knocking against it, not one smooth landing', () => {
+    const wall = hill(ramp(-62));
+    wall.skier.pos.y += 25;
+    wall.skier.grounded = false;
+    wall.skier.vel.set(0, 0, -10);
+    wall.run(4);
+    expect(wall.events.landings).toBeGreaterThan(1);
+    const slope = hill(ramp(-25));
+    slope.skier.pos.y += 25;
+    slope.skier.grounded = false;
+    slope.skier.vel.set(0, 0, -10);
+    slope.run(4);
+    expect(slope.events.landings).toBe(1);
   });
 });
 

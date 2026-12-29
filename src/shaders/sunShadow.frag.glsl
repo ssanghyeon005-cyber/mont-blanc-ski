@@ -2,7 +2,6 @@
 // Output: 0 = in the shadow of a mountain, 1 = lit, with a penumbra that widens with distance.
 uniform vec3 uSunDir;
 uniform float uSpan;
-uniform float uValleyCloudAlt;
 in vec2 vUv;
 
 float heightAt(vec2 p, float spacing) {
@@ -19,11 +18,7 @@ void main() {
   float texel = uSpan / float(SHADOW_SIZE);
   vec2 dir = normalize(uSunDir.xz);
   float slope = uSunDir.y / length(uSunDir.xz);
-#ifdef ON_CLOUDS // shadows of the mountains on top of the cloud sea
-  float h0 = max(uValleyCloudAlt, heightAt(p, texel) + texel * 0.12);
-#else
   float h0 = heightAt(p, texel) + texel * 0.12;
-#endif
   float vis = 1.0;
   float t = texel * 1.2;
   for (int i = 0; i < 110; i++) {

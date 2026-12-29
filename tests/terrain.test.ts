@@ -43,7 +43,7 @@ describe('terrain surface', () => {
     };
     const smooth = kink((i) => heights[1024 * size + i]);
     expect(smooth).toBeLessThan(kink(bilinear) * 0.6);
-  });
+  }, 20_000); // bakes a full-size map
 
   it('never displaces steep walls from above', () => {
     expect(rockRelief(0.3)).toBe(1);

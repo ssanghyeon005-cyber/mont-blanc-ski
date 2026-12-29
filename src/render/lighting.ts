@@ -15,8 +15,8 @@ export interface LightPreset {
   skyGlow: Color;
   fogColor: Color;
   fogDensity: number;
-  valleyCloudAlt: number;
-  valleyCloudDensity: number;
+  mistAlt: number;
+  mistDensity: number;
   cloudShadowStrength: number;
   storm: number;
   twilight: number;
@@ -31,7 +31,7 @@ export const LIGHT_PRESETS: readonly LightPreset[] = [
     sunDir: dir(-0.68, 0.36, -0.59), sunColor: rgb(1.0, 0.95, 0.88), sunIntensity: 2.35,
     shadowSky: rgb(0.27, 0.45, 0.72), shadowFill: 0.68, groundBounce: rgb(0.45, 0.56, 0.76), sss: rgb(0.14, 0.5, 0.94),
     skyZenith: rgb(0.024, 0.098, 0.25), skyHorizon: rgb(0.34, 0.54, 0.76), skyGlow: rgb(1.0, 0.86, 0.66),
-    fogColor: rgb(0.50, 0.63, 0.78), fogDensity: 0.00005, valleyCloudAlt: 5850, valleyCloudDensity: 0.94,
+    fogColor: rgb(1.02, 1.24, 1.5), fogDensity: 0.000042, mistAlt: 5550, mistDensity: 0.0009,
     cloudShadowStrength: 0.34, storm: 0, twilight: 0,
   },
   {
@@ -39,7 +39,7 @@ export const LIGHT_PRESETS: readonly LightPreset[] = [
     sunDir: dir(0.74, 0.36, -0.56), sunColor: rgb(1.0, 0.96, 0.9), sunIntensity: 2.2,
     shadowSky: rgb(0.24, 0.46, 0.84), shadowFill: 0.62, groundBounce: rgb(0.42, 0.55, 0.78), sss: rgb(0.12, 0.54, 0.96),
     skyZenith: rgb(0.032, 0.12, 0.35), skyHorizon: rgb(0.42, 0.65, 0.95), skyGlow: rgb(1.0, 0.92, 0.78),
-    fogColor: rgb(0.36, 0.55, 0.84), fogDensity: 0.00005, valleyCloudAlt: 5850, valleyCloudDensity: 0.96,
+    fogColor: rgb(0.98, 1.24, 1.54), fogDensity: 0.000044, mistAlt: 5650, mistDensity: 0.0011,
     cloudShadowStrength: 0.26, storm: 0, twilight: 0.16,
   },
   {
@@ -47,7 +47,7 @@ export const LIGHT_PRESETS: readonly LightPreset[] = [
     sunDir: dir(-0.84, 0.17, -0.51), sunColor: rgb(1.0, 0.54, 0.32), sunIntensity: 2.55,
     shadowSky: rgb(0.18, 0.27, 0.56), shadowFill: 0.66, groundBounce: rgb(0.32, 0.3, 0.48), sss: rgb(0.86, 0.34, 0.42),
     skyZenith: rgb(0.035, 0.075, 0.24), skyHorizon: rgb(0.76, 0.48, 0.44), skyGlow: rgb(1.0, 0.52, 0.24),
-    fogColor: rgb(0.46, 0.38, 0.54), fogDensity: 0.000078, valleyCloudAlt: 5850, valleyCloudDensity: 0.94,
+    fogColor: rgb(0.86, 0.62, 0.70), fogDensity: 0.00003, mistAlt: 5600, mistDensity: 0.0009,
     cloudShadowStrength: 0.22, storm: 0, twilight: 1,
   },
   {
@@ -55,7 +55,7 @@ export const LIGHT_PRESETS: readonly LightPreset[] = [
     sunDir: dir(-0.35, 0.62, -0.7), sunColor: rgb(0.78, 0.84, 0.92), sunIntensity: 0.95,
     shadowSky: rgb(0.46, 0.53, 0.63), shadowFill: 0.96, groundBounce: rgb(0.5, 0.56, 0.64), sss: rgb(0.38, 0.5, 0.64),
     skyZenith: rgb(0.28, 0.34, 0.43), skyHorizon: rgb(0.6, 0.67, 0.76), skyGlow: rgb(0.72, 0.78, 0.86),
-    fogColor: rgb(0.58, 0.65, 0.74), fogDensity: 0.00058, valleyCloudAlt: 6400, valleyCloudDensity: 0.9,
+    fogColor: rgb(0.58, 0.65, 0.74), fogDensity: 0.00036, mistAlt: 6200, mistDensity: 0.0009,
     cloudShadowStrength: 0.1, storm: 1, twilight: 0,
   },
 ];
@@ -77,8 +77,8 @@ export function createSharedUniforms() {
     uSkyGlow: { value: new Color() },
     uFogColor: { value: new Color() },
     uFogDensity: { value: 0 },
-    uValleyCloudAlt: { value: 0 },
-    uValleyCloudDensity: { value: 0 },
+    uMistAlt: { value: 0 },
+    uMistDensity: { value: 0 },
     uCloudShadowStrength: { value: 0 },
     uStorm: { value: 0 },
     uTwilight: { value: 0 },
@@ -130,8 +130,8 @@ export class Lighting {
     u.uSkyGlow.value.copy(p.skyGlow);
     u.uFogColor.value.copy(p.fogColor);
     u.uFogDensity.value = p.fogDensity;
-    u.uValleyCloudAlt.value = p.valleyCloudAlt;
-    u.uValleyCloudDensity.value = p.valleyCloudDensity;
+    u.uMistAlt.value = p.mistAlt;
+    u.uMistDensity.value = p.mistDensity;
     u.uCloudShadowStrength.value = p.cloudShadowStrength;
     u.uStorm.value = p.storm;
     u.uTwilight.value = p.twilight;

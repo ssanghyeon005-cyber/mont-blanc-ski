@@ -76,7 +76,7 @@ float skyMirror(float f0, float rough, float NdotV) {
 float snowCover(vec2 p) {
   vec2 q = p + (vec2(vnoise(p / 3.1), vnoise(p / 3.1 + 9.0)) - 0.5) * 2.6;
   float n = vnoise(q / vec2(9.0, 5.0)) * 0.50 + vnoise(q / 2.3 + 4.0) * 0.27 + vnoise(p / 0.61) * 0.15 + vnoise(p / 0.17) * 0.08;
-  return smoothstep(0.40, 0.53, n);
+  return smoothstep(0.30, 0.62, n);
 }
 
 /**
@@ -351,7 +351,7 @@ void main() {
     float skinFade = (1.0 - smoothstep(0.05, 0.20, footprint)) * (1.0 - 0.8 * masks.y) * (1.0 - smoothstep(0.01, 0.05, track.x + track.y)) * (1.0 - masks.z);
     if (skinFade > 0.01) {
       float windy = smoothstep(0.25, 0.65, masks.w + (vnoise(p / 6.3 + 17.0) - 0.5) * 0.5);
-      vec2 height = vec2(mix(0.0012, 0.0034, windy) * (1.0 - smoothstep(0.008, 0.035, footprint)), mix(0.006, 0.018, max(masks.x, windy))) * skinFade;
+      vec2 height = vec2(mix(0.0012, 0.0034, windy) * (1.0 - smoothstep(0.008, 0.035, footprint)), mix(0.003, 0.008, max(masks.x, windy))) * skinFade;
       float e = max(0.011, footprint * 0.7);
       vec2 s0 = windSkin(p, footprint), sx = windSkin(p + vec2(e, 0.0), footprint), sy = windSkin(p + vec2(0.0, e), footprint);
       vec2 dx = sx - s0, dy = sy - s0;
@@ -370,7 +370,7 @@ void main() {
       vec4 e2 = texture(uGrainTex, q2 / GRAIN_SPAN);
       float pressed = smoothstep(0.02, 0.09, track.x);
       float settled = (1.0 - 0.85 * masks.y) * mix(1.0, 0.4, pressed);
-      float amt = settled * mix(0.17, 0.22, masks.x) + track.z * 2.1;
+      float amt = settled * mix(0.17, 0.22, masks.x) + track.z * 0.9;
       vec2 gg = transpose(mat2(0.940, 0.342, -0.342, 0.940)) * e1.yz * 1.1
               + transpose(mat2(0.326, 0.946, -0.946, 0.326)) * e2.yz * 1.0;
       g += gg * amt * grainFade;
@@ -453,16 +453,17 @@ void main() {
   float iceMask = masks.y * (1.0 - smoothstep(0.0, 0.05, track.y));
   float mottled = fbm(p * 0.021);
   // ---- Roughness map: loose crystals scatter, wind and skis polish, ice mirrors.
-  float worn = vnoise(p / 2.7 + 13.0) * 0.6 + vnoise(p / 0.43) * 0.4;
+  float worn = vnoise(p / 7.3 + 13.0) * 0.6 + vnoise(p / 0.43) * 0.4;
   float rough = mix(0.88, 0.60, smoothstep(0.35, 0.75, masks.w));
-  rough = mix(rough, 0.47, masks.x);
+  rough = mix(rough, 0.58, masks.x);
   rough = mix(rough, 0.40, smoothstep(0.02, 0.09, track.x) * (1.0 - clamp(track.z * 2.0, 0.0, 1.0)));
   rough = mix(rough, 0.16 + 0.22 * worn, iceMask);
-  rough = clamp(rough + (worn - 0.5) * 0.22 + smoothstep(20.0, 400.0, dist) * 0.14, 0.10, 0.95);
+  rough = clamp(rough + (worn - 0.5) * 0.10 + smoothstep(20.0, 400.0, dist) * 0.14, 0.10, 0.95);
   vec3 powder = vec3(0.900, 0.925, 0.955);
-  vec3 crust = mix(vec3(0.835, 0.862, 0.895), vec3(0.900, 0.910, 0.925), mottled);
-  vec3 ice = mix(vec3(0.55, 0.69, 0.79), vec3(0.79, 0.86, 0.92), smoothstep(0.25, 0.75, mottled + cavity * 0.15));
-  vec3 snowAlb = mix(mix(powder, crust, masks.x), ice, iceMask * 0.62);
+  // Wind-packed snow is hardly darker than fresh snow. Stronger differences read as stains, not as weather.
+  vec3 crust = mix(vec3(0.878, 0.902, 0.932), vec3(0.900, 0.918, 0.942), mottled);
+  vec3 ice = mix(vec3(0.66, 0.78, 0.86), vec3(0.79, 0.87, 0.93), smoothstep(0.15, 0.85, mottled + cavity * 0.1));
+  vec3 snowAlb = mix(mix(powder, crust, masks.x), ice, iceMask * 0.55);
   // Fracture lines and trapped air in the ice.
   if (iceMask > 0.05 && dist < 40.0) {
     vec2 q = p + (vec2(vnoise(p / 0.8), vnoise(p / 0.8 + 5.0)) - 0.5) * 0.7;
@@ -473,7 +474,7 @@ void main() {
   snowAlb = mix(snowAlb, vec3(0.97), brokenEdge);
 
   // Wind-packed snow is duller than fresh snow; from afar that patchwork is most of what one sees.
-  snowAlb *= 1.0 - 0.075 * smoothstep(0.35, 0.7, masks.w + tone2 * 0.35) - 0.05 * clamp(-farRelief, 0.0, 1.0);
+  snowAlb *= 1.0 - 0.03 * smoothstep(0.30, 0.8, masks.w + tone2 * 0.25) - 0.03 * clamp(-farRelief, 0.0, 1.0);
 
   // Crevasses open where the glacier bends over a step, across the flow. Closer in they are snowed over.
   float crevasse = 0.0;
@@ -509,7 +510,6 @@ void main() {
 
   // ---- Sunlight ------------------------------------------------------------------------------
   float sunVis = (1.0 - 0.85 * crevasse) * (1.0 - 0.6 * ledges) * clamp(1.0 + farRelief * 0.45, 0.8, 1.0) * macroSun * (1.0 - cloudShadowAt(p)) * mix(1.0, 0.32, uStorm);
-  sunVis *= 1.0 - 0.85 * uValleyCloudDensity * (1.0 - smoothstep(uValleyCloudAlt - 380.0, uValleyCloudAlt - 40.0, vWorldPos.y));
   sunVis *= smoothstep(-0.10, 0.06, dot(baseN, L));
   vec3 seep = vec3(0.0);
   if (sunVis > 0.004 && dist < 110.0) {

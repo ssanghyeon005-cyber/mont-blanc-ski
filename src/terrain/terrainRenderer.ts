@@ -181,8 +181,6 @@ export class TerrainRenderer {
   readonly bodyA = Array.from({ length: BODY_CAPSULES }, () => new Vector4());
   readonly bodyB = Array.from({ length: BODY_CAPSULES }, () => new Vector3());
 
-  /** Shadows of the mountains on the sea of clouds. */
-  private readonly cloudShadow = new WebGLRenderTarget(512, 512, { depthBuffer: false, minFilter: LinearFilter, magFilter: LinearFilter });
   readonly uniforms: Record<string, IUniform>;
   private readonly bounds: BoundsPyramid;
   private readonly instanceAttr: InstancedBufferAttribute;
@@ -236,7 +234,6 @@ export class TerrainRenderer {
       uTrackFar: { value: tracks.far.texture },
       uTrackNearRect: { value: tracks.nearRect },
       uTrackFarRect: { value: tracks.farRect },
-      uCloudShadow: { value: this.cloudShadow.texture },
       uLodCenter: { value: new Vector2() },
       uMicroSteps: { value: 0 },
       uGlints: { value: 0 },
@@ -302,17 +299,15 @@ export class TerrainRenderer {
     const scene = new Scene();
     const camera = new OrthographicCamera(-1, 1, 1, -1, 0, 1);
     const quad = new PlaneGeometry(2, 2);
-    const targets = [...this.shadowTargets.map((t) => ({ ...t, clouds: false })), { target: this.cloudShadow, span: OUTER_SPAN, clouds: true }];
-    for (const { target, span, clouds } of targets) {
+    for (const { target, span } of this.shadowTargets) {
       const material = new ShaderMaterial({
         uniforms: {
           uSunDir: this.uniforms.uSunDir,
           uInnerHeight: this.uniforms.uInnerHeight,
           uOuterHeight: this.uniforms.uOuterHeight,
           uSpan: { value: span },
-          uValleyCloudAlt: this.uniforms.uValleyCloudAlt,
         },
-        defines: { SHADOW_SIZE: target.width, ...(clouds ? { ON_CLOUDS: 1 } : {}) },
+        defines: { SHADOW_SIZE: target.width },
         depthTest: false,
         depthWrite: false,
         vertexShader: 'out vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }',

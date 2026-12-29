@@ -2,11 +2,11 @@ import { PerspectiveCamera, Scene, WebGLRenderer, type Vector3 } from 'three';
 import { AudioEngine } from './audio/engine';
 import { createAudioTelemetry, updateAudioTelemetry } from './audio/telemetry';
 import { PEAKS, CAM_MODES, DROP_ZONES, type Place } from './config';
-import { approach, clamp, smoothstep } from './core/math';
+import { approach, clamp } from './core/math';
 import { bindControls, type GameActions } from './input/bindings';
 import { InputState } from './input/input';
 import { Lighting } from './render/lighting';
-import { CloudSea, RidgeMist, cloudTile } from './render/clouds';
+import { RidgeMist, cloudTile } from './render/clouds';
 import { RenderPipeline } from './render/pipeline';
 import { CANVAS_DPR, LOAD_QUALITY, MIN_SCENE_DPR, QUALITY, type QualityId } from './render/quality';
 import { createSky, SkyEnvironment } from './render/sky';
@@ -39,7 +39,6 @@ export class Game implements GameActions {
   private readonly farScene = new Scene();
   private readonly farCamera = new PerspectiveCamera(66, 1, 4000, 400000);
   private readonly backdrop: Backdrop | null;
-  private readonly clouds: CloudSea;
   private readonly mist: RidgeMist;
   private readonly audio = createAudioTelemetry();
   private readonly sound = new AudioEngine();
@@ -78,13 +77,11 @@ export class Game implements GameActions {
     this.fx = new SnowFx(this.skier, this.tracks, spray, chunks);
     this.backdrop = field.far ? new Backdrop(field.far, uniforms, this.terrain.uniforms.uNoiseTex) : null;
     const cloudUniforms = { ...this.terrain.uniforms, uCloudTile: { value: cloudTile() } };
-    this.clouds = new CloudSea(cloudUniforms, this.backdrop ? { value: this.backdrop.map } : null);
     this.mist = new RidgeMist(cloudUniforms, field);
     this.farScene.add(createSky(uniforms));
     if (this.backdrop) this.farScene.add(this.backdrop.group);
-    if (this.clouds.far) this.farScene.add(this.clouds.far);
     this.scene.add(
-      this.terrain.mesh, this.clouds.near, this.mist.mesh, this.rig.root, chunks.mesh, ...spray.points, this.lighting.sun, this.lighting.hemi,
+      this.terrain.mesh, this.mist.mesh, this.rig.root, chunks.mesh, ...spray.points, this.lighting.sun, this.lighting.hemi,
     );
 
     this.physics = new SkiPhysics(this.skier, this.input, field, this.settings, this.audio, {
@@ -206,11 +203,9 @@ export class Game implements GameActions {
     this.camera.updateProjectionMatrix();
   }
 
-  /** Direct sun at a point: none behind a mountain, little under the clouds. */
+  /** Direct sun at a point: none behind a mountain. */
   private sunAt(p: Vector3): number {
-    const u = this.lighting.uniforms;
-    const under = 1 - smoothstep(u.uValleyCloudAlt.value - 380, u.uValleyCloudAlt.value - 40, p.y);
-    return this.field.sunVisibility(p.x, p.y + 1, p.z, u.uSunDir.value) * (1 - 0.85 * under * u.uValleyCloudDensity.value);
+    return this.field.sunVisibility(p.x, p.y + 1, p.z, this.lighting.uniforms.uSunDir.value);
   }
 
   // ---- Frame -------------------------------------------------------------------------------
@@ -242,7 +237,6 @@ export class Game implements GameActions {
     u.uTime.value = elapsed;
     u.uCamPos.value.copy(camera.position);
     this.terrain.update(camera);
-    this.clouds.update(camera.position.x, camera.position.z);
     this.mist.update(camera.position, elapsed, 1 - storm * 0.6);
     this.farCamera.position.copy(camera.position);
     this.farCamera.quaternion.copy(camera.quaternion);

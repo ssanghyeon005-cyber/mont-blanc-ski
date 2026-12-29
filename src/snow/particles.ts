@@ -89,7 +89,7 @@ const SUNLIGHT = /* glsl */ `
   uniform vec3 uSkyHorizon;
   uniform float uStorm;
   /** Snow in the air scatters mostly forward: it blazes against the sun and is plain white away from it. */
-  float phase(float c) { return 0.55 + 0.25 * c * c + 1.9 * pow(max(c, 0.0), 8.0); }
+  float phase(float c) { return 0.84 + 0.10 * c * c + 1.75 * pow(max(c, 0.0), 8.0); }
   vec3 sunLight() { return uSunColor * uSunIntensity * uLocalSun * mix(1.0, 0.45, uStorm); }
   // Airborne snow is lit from every side, by the sky above and the white slope below: brighter and less blue than the ground.
   vec3 skyLight() {
@@ -146,9 +146,9 @@ const SMOKE_FRAG = /* glsl */ `
     if (alpha < 0.003) discard;
     vec2 n2 = transpose(mat2(c, -s, s, c)) * (t.rg * 2.0 - 1.0);
     vec3 n = vec3(n2.x, -n2.y, 0.0);
-    float lit = clamp(0.72 + 0.42 * dot(n, vSun), 0.3, 1.2);
+    float lit = clamp(0.84 + 0.32 * dot(n, vSun), 0.4, 1.2);
     // Dense cores shade themselves; thin edges let the light through.
-    float through = mix(1.0, 0.62, t.b);
+    float through = mix(1.0, 0.80, t.b);
     vec3 col = vColor * (sunLight() * lit * phase(vForward) * through + skyLight() * (0.92 + 0.14 * n.y));
     gl_FragColor = vec4(col * alpha, alpha);
   }
@@ -384,7 +384,7 @@ export class SnowChunks {
     geo.deleteAttribute('uv');
     geo = mergeVertices(geo, 1e-3); // shared corners, or the clods would look cut from glass
     geo.computeVertexNormals();
-    this.mesh = new InstancedMesh(geo, new MeshStandardMaterial({ color: 0xe6ebf2, roughness: 1, envMapIntensity: 1.5 }), MAX_CHUNKS);
+    this.mesh = new InstancedMesh(geo, new MeshStandardMaterial({ color: 0xf6f9fd, roughness: 1, envMapIntensity: 1.9, emissive: 0x8ea4bf, emissiveIntensity: 0.22 }), MAX_CHUNKS);
     this.mesh.frustumCulled = false;
     this.m.makeScale(0, 0, 0);
     for (let i = 0; i < MAX_CHUNKS; i++) this.mesh.setMatrixAt(i, this.m);

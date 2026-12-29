@@ -1,6 +1,6 @@
 import {
-  BufferAttribute, BufferGeometry, DataTexture, DoubleSide, DynamicDrawUsage, InstancedBufferAttribute, InstancedBufferGeometry, HalfFloatType,
-  LinearFilter, LinearMipmapLinearFilter, Mesh, RGBAFormat, RepeatWrapping, ShaderMaterial, Vector2,
+  BufferAttribute, DataTexture, DoubleSide, DynamicDrawUsage, InstancedBufferAttribute, InstancedBufferGeometry, HalfFloatType,
+  LinearFilter, LinearMipmapLinearFilter, Mesh, RedFormat, RepeatWrapping, ShaderMaterial,
   type IUniform, type Vector3,
 } from 'three';
 import { INNER_SPAN, OUTER_SPAN, WIND_ANGLE } from '../config';
@@ -10,19 +10,16 @@ import { clamp, smoothstep } from '../core/math';
 import { hash2 } from '../core/noise';
 import atmosphereGlsl from '../shaders/atmosphere.glsl?raw';
 import cloudsGlsl from '../shaders/clouds.glsl?raw';
-import cloudSeaFrag from '../shaders/cloudSea.frag.glsl?raw';
-import cloudSeaVert from '../shaders/cloudSea.vert.glsl?raw';
 import macroGlsl from '../shaders/macro.glsl?raw';
 import mistFrag from '../shaders/mist.frag.glsl?raw';
 import mistVert from '../shaders/mist.vert.glsl?raw';
 import noiseGlsl from '../shaders/noise.glsl?raw';
-import { FAR_RADIUS, farMapGlsl } from '../terrain/backdrop';
 import type { TerrainField } from '../terrain/terrainField';
 import { CONSTANTS } from '../terrain/terrainRenderer';
 
-const TILE = 512;
+const TILE = 256;
 
-const HEAD = [CONSTANTS, `#define CLOUD_TEXELS ${TILE}.0`, '#define NOISE_TEXTURE', noiseGlsl, atmosphereGlsl, cloudsGlsl];
+const HEAD = [CONSTANTS, '#define NOISE_TEXTURE', noiseGlsl, atmosphereGlsl, cloudsGlsl];
 
 /** Seamless tile of cumulus heads: round domes, with smaller domes budding from the big ones. */
 export function cloudTile(): DataTexture {
@@ -54,20 +51,7 @@ export function cloudTile(): DataTexture {
   domes(17, 41, 0.26);
   domes(37, 97, 0.13);
   domes(79, 151, 0.06);
-  const data = new Uint16Array(TILE * TILE * 4);
-  for (let j = 0; j < TILE; j++) {
-    for (let i = 0; i < TILE; i++) {
-      const at = (di: number, dj: number): number => height[((j + dj + TILE) % TILE) * TILE + ((i + di + TILE) % TILE)];
-      const p = (j * TILE + i) * 4;
-      // Slopes at the foot of a dome are endless; cloud is softer than that.
-      const soft = (s: number): number => (s / (1 + Math.abs(s) * 14)) * TILE * 0.5;
-      data[p] = toHalf((at(0, 0) * 2 + at(1, 0) + at(-1, 0) + at(0, 1) + at(0, -1)) / 6);
-      data[p + 1] = toHalf(soft(at(1, 0) - at(-1, 0)));
-      data[p + 2] = toHalf(soft(at(0, 1) - at(0, -1)));
-      data[p + 3] = toHalf(1);
-    }
-  }
-  const t = new DataTexture(data, TILE, TILE, RGBAFormat, HalfFloatType);
+  const t = new DataTexture(Uint16Array.from(height, toHalf), TILE, TILE, RedFormat, HalfFloatType);
   t.wrapS = t.wrapT = RepeatWrapping;
   t.magFilter = LinearFilter;
   t.minFilter = LinearMipmapLinearFilter;
@@ -76,70 +60,15 @@ export function cloudTile(): DataTexture {
   return t;
 }
 
-/** Rings around the skier, wider apart the farther out, so cloud heads keep the same size on screen. */
-function disc(inner: number, outer: number, rings: number, arcs: number): BufferGeometry {
-  const pos = new Float32Array((rings + 1) * (arcs + 1) * 3);
-  const index: number[] = [];
-  // Far rings first: the sheet is see-through, so nearer heads have to be painted over the ones behind.
-  for (let r = rings - 1; r >= 0; r--) {
-    for (let a = 0; a < arcs; a++) {
-      const i = r * (arcs + 1) + a;
-      const n = i + arcs + 1;
-      index.push(i, i + 1, n, i + 1, n + 1, n);
-    }
-  }
-  for (let r = 0; r <= rings; r++) {
-    const radius = inner * (outer / inner) ** (r / rings);
-    for (let a = 0; a <= arcs; a++) {
-      const angle = (a / arcs) * Math.PI * 2;
-      pos.set([Math.cos(angle) * (r === 0 ? 0 : radius), 0, Math.sin(angle) * (r === 0 ? 0 : radius)], (r * (arcs + 1) + a) * 3);
-    }
-  }
-  const g = new BufferGeometry();
-  g.setAttribute('position', new BufferAttribute(pos, 3));
-  g.setIndex(index);
-  return g;
-}
-
-/** The sea of clouds in the valleys: one sheet over the detailed terrain, one between the distant ranges. */
-export class CloudSea {
-  readonly near: Mesh;
-  readonly far: Mesh | null;
-  private readonly center = { value: new Vector2() };
-
-  constructor(uniforms: Record<string, IUniform>, farMap: IUniform | null) {
-    const sheet = (far: boolean): Mesh => {
-      const material = new ShaderMaterial({
-        uniforms: { ...uniforms, uCenter: this.center, ...(farMap ? { uFarMap: farMap } : {}) },
-        defines: far ? { FAR_SHEET: 1 } : {},
-        transparent: true,
-        depthWrite: false,
-        side: DoubleSide,
-        vertexShader: [...HEAD, cloudSeaVert].join('\n'),
-        fragmentShader: [...HEAD, far ? farMapGlsl() : macroGlsl, cloudSeaFrag].join('\n'),
-      });
-      const geometry = far ? disc(OUTER_SPAN * 0.34, FAR_RADIUS, 90, 260) : disc(400, OUTER_SPAN * 0.86, IS_MOBILE ? 130 : 190, IS_MOBILE ? 220 : 320);
-      const mesh = new Mesh(geometry, material);
-      mesh.frustumCulled = false;
-      mesh.renderOrder = 5;
-      return mesh;
-    };
-    this.near = sheet(false);
-    this.far = farMap ? sheet(true) : null;
-  }
-
-  update(x: number, z: number): void {
-    // Moving in steps keeps the heads from boiling as the mesh slides under them.
-    this.center.value.set(Math.round(x / 150) * 150, Math.round(z / 150) * 150);
-  }
-}
-
-const MAX_BANKS = IS_MOBILE ? 16 : 30;
+const MAX_BANKS = IS_MOBILE ? 12 : 22;
+/** Small clouds caught on the mountainsides, in loose groups. */
+const MAX_PUFFS = IS_MOBILE ? 40 : 64;
 const GRID = 430;
+const PUFF_GRID = 2600;
 
-interface Bank { x: number; y: number; z: number; size: number; seed: number; stretch: number; opacity: number }
+interface Bank { x: number; y: number; z: number; size: number; seed: number; stretch: number; opacity: number; puff: boolean }
 
-/** Mist that forms in the lee of ridges, climbs over the edge and dissolves in the sun. */
+/** Mist that forms in the lee of ridges, climbs over the edge and dissolves in the sun; and small clouds on the slopes below. */
 export class RidgeMist {
   readonly mesh: Mesh;
   private readonly banks: Bank[] = [];
@@ -162,13 +91,35 @@ export class RidgeMist {
         if (y < 6350 || lee < 190 || windward < -140) continue;
         const seed = hash2(i * 7 + 3, j * 11 + 5);
         const size = 260 + 420 * seed + clamp(lee, 0, 600) * 0.35;
-        this.banks.push({ x: x + wx * size * 0.55, y: y - size * 0.3, z: z + wz * size * 0.55, size, seed, stretch: 1.25 + hash2(i, j) * 0.8, opacity: 0.55 + 0.4 * hash2(j, i) });
+        this.banks.push({ x: x + wx * size * 0.55, y: y - size * 0.3, z: z + wz * size * 0.55, size, seed, stretch: 1.25 + hash2(i, j) * 0.8, opacity: 0.30 + 0.28 * hash2(j, i), puff: false });
+      }
+    }
+    const m = Math.floor((OUTER_SPAN * 0.46) / PUFF_GRID);
+    for (let j = -m; j <= m; j++) {
+      for (let i = -m; i <= m; i++) {
+        const rnd = (k: number): number => hash2(i * 19 + k, j * 23 + 7);
+        const x = (i + rnd(1) - 0.5) * PUFF_GRID;
+        const z = (j + rnd(2) - 0.5) * PUFF_GRID;
+        const ground = field.macroHeight(x, z);
+        const top = 5650 + 700 * rnd(3);
+        // Over the lower slopes, never wrapped around a start or out over the plain.
+        if (rnd(4) > 0.42 || ground > top - 60 || ground < top - 900) continue;
+        const along = rnd(5) * Math.PI;
+        const count = 3 + Math.floor(rnd(6) * 5);
+        for (let k = 0; k < count; k++) {
+          const at = (k - count / 2) * (230 + 260 * rnd(20 + k));
+          const size = 150 + 330 * rnd(30 + k) ** 2;
+          this.banks.push({
+            x: x + Math.cos(along) * at + 90 * (rnd(40 + k) - 0.5), y: top + size * 0.35 + 160 * (rnd(80 + k) - 0.5), z: z + Math.sin(along) * at + 90 * (rnd(50 + k) - 0.5),
+            size, seed: rnd(60 + k), stretch: 1.3 + rnd(70 + k) * 0.7, opacity: 0.85, puff: true,
+          });
+        }
       }
     }
     this.geometry.setAttribute('position', new BufferAttribute(new Float32Array([-1, -1, 0, 1, -1, 0, -1, 1, 0, 1, 1, 0]), 3));
     this.geometry.setIndex([0, 1, 2, 2, 1, 3]);
     const attr = (): InstancedBufferAttribute => {
-      const a = new InstancedBufferAttribute(new Float32Array(MAX_BANKS * 4), 4);
+      const a = new InstancedBufferAttribute(new Float32Array((MAX_BANKS + MAX_PUFFS) * 4), 4);
       a.setUsage(DynamicDrawUsage);
       return a;
     };
@@ -191,7 +142,14 @@ export class RidgeMist {
   /** `clear` 0..1: how much of the mist this weather leaves. */
   update(eye: Vector3, time: number, clear: number): void {
     const shown: { b: Bank; x: number; y: number; z: number; d: number; alpha: number }[] = [];
+    const puffs: typeof shown = [];
     for (const b of this.banks) {
+      if (b.puff) {
+        const x = b.x + Math.sin(time * 0.006 + b.seed * 6) * 60;
+        const d = Math.hypot(x - eye.x, b.y - eye.y, b.z - eye.z);
+        puffs.push({ b, x, y: b.y, z: b.z, d, alpha: b.opacity * clear * smoothstep(7, 15, d / b.size) });
+        continue;
+      }
       const life = (time / (70 + 50 * b.seed) + b.seed * 7) % 1;
       // Carried off the crest, sinking a little in the lee while it thins out.
       const drift = (life - 0.4) * 260;
@@ -204,10 +162,13 @@ export class RidgeMist {
     }
     shown.sort((a, b) => a.d - b.d);
     shown.length = Math.min(shown.length, MAX_BANKS);
+    puffs.sort((a, b) => a.d - b.d);
+    shown.push(...puffs.slice(0, MAX_PUFFS));
+    shown.sort((a, b) => a.d - b.d);
     shown.reverse(); // far ones first
     shown.forEach(({ b, x, y, z, alpha }, i) => {
       this.place.setXYZW(i, x, y, z, b.size);
-      this.look.setXYZW(i, b.seed, alpha, b.stretch, 1);
+      this.look.setXYZW(i, b.seed, alpha, b.stretch, b.puff ? 1 : 0);
     });
     this.place.needsUpdate = this.look.needsUpdate = true;
     this.geometry.instanceCount = shown.length;

@@ -1,4 +1,4 @@
-import { BLEND_START, INNER_SPAN } from '../config';
+import { BLEND_START } from '../config';
 import { fromHalf } from '../core/half';
 import { RAD2DEG, clamp } from '../core/math';
 import type { DetailName, DetailTile } from './detailBake';
@@ -22,6 +22,9 @@ export interface TerrainSample {
 const FOOTPRINT = 0.7;
 
 /** CPU twin of the terrain vertex shader: samples exactly the surface that is drawn. */
+/** Skiable half-extent in metres: well past the detailed map, so a fast run does not end at an invisible wall. */
+const PLAY_HALF = 11500;
+
 export class TerrainField {
   private readonly wx = new Float64Array(4);
   private readonly wz = new Float64Array(4);
@@ -43,7 +46,7 @@ export class TerrainField {
 
   /** Skiable half-extent in metres. */
   get playHalfBound(): number {
-    return this.usingDem ? INNER_SPAN * 0.46 : 2380;
+    return this.usingDem ? PLAY_HALF : 2380;
   }
 
   private spline(grid: BakedGrid, x: number, z: number): number {
@@ -72,35 +75,33 @@ export class TerrainField {
     return w >= 1 ? o : this.spline(this.inner, x, z) * (1 - w) + o * w;
   }
 
-  masks(x: number, z: number): SurfaceMasks {
-    const { size, span, masks } = this.inner;
+  /** Four values around a point and their weights, for grids sampled per corner. */
+  private bilinear(grid: BakedGrid, x: number, z: number, at: (texel: number) => number): number {
+    const { size, span } = grid;
     const fx = clamp((x / span + 0.5) * size - 0.5, 0, size - 1.001);
     const fz = clamp((z / span + 0.5) * size - 0.5, 0, size - 1.001);
     const ix = Math.floor(fx);
     const iz = Math.floor(fz);
     const tx = fx - ix;
     const tz = fz - iz;
-    const p = (iz * size + ix) * 4;
-    const q = p + size * 4;
-    const at = (c: number): number =>
-      ((masks[p + c] * (1 - tx) + masks[p + 4 + c] * tx) * (1 - tz) + (masks[q + c] * (1 - tx) + masks[q + 4 + c] * tx) * tz) / 255;
+    const p = iz * size + ix;
+    return (at(p) * (1 - tx) + at(p + 1) * tx) * (1 - tz) + (at(p + size) * (1 - tx) + at(p + size + 1) * tx) * tz;
+  }
+
+  /** Detailed map in the middle, the coarser one around it, blended like the heights. */
+  private blended(x: number, z: number, value: (grid: BakedGrid) => number): number {
+    const w = outerWeight(x, z, BLEND_START);
+    return w <= 0 ? value(this.inner) : w >= 1 ? value(this.outer) : value(this.inner) * (1 - w) + value(this.outer) * w;
+  }
+
+  masks(x: number, z: number): SurfaceMasks {
+    const at = (c: number): number => this.blended(x, z, (g) => this.bilinear(g, x, z, (p) => g.masks[p * 4 + c]) / 255);
     return { crust: at(0), ice: at(1), rock: at(2), wind: at(3) };
   }
 
   /** Steepness of the baked macro surface (rise over run). */
   private gradientLength(x: number, z: number): number {
-    const { size, span, gradient } = this.inner;
-    const fx = clamp((x / span + 0.5) * size - 0.5, 0, size - 1.001);
-    const fz = clamp((z / span + 0.5) * size - 0.5, 0, size - 1.001);
-    const ix = Math.floor(fx);
-    const iz = Math.floor(fz);
-    const tx = fx - ix;
-    const tz = fz - iz;
-    const p = (iz * size + ix) * 4;
-    const q = p + size * 4;
-    const at = (c: number): number =>
-      (fromHalf(gradient[p + c]) * (1 - tx) + fromHalf(gradient[p + 4 + c]) * tx) * (1 - tz) +
-      (fromHalf(gradient[q + c]) * (1 - tx) + fromHalf(gradient[q + 4 + c]) * tx) * tz;
+    const at = (c: number): number => this.blended(x, z, (g) => this.bilinear(g, x, z, (p) => fromHalf(g.gradient[p * 4 + c])));
     return Math.hypot(at(0), at(1));
   }
 

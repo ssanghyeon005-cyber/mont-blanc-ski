@@ -1,40 +1,49 @@
 import {
-  BufferAttribute, BufferGeometry, CustomBlending, DoubleSide, DynamicDrawUsage, HalfFloatType, LinearFilter,
-  LinearMipmapLinearFilter, MaxEquation, Mesh, OneFactor, OrthographicCamera, RGBAFormat, Scene, ShaderMaterial,
-  Vector3, WebGLRenderTarget, type WebGLRenderer,
+  BufferAttribute, CustomBlending, DoubleSide, DynamicDrawUsage, HalfFloatType, InstancedBufferAttribute,
+  InstancedBufferGeometry, LinearFilter, LinearMipmapLinearFilter, MaxEquation, Mesh, OneFactor, OrthographicCamera,
+  RGBAFormat, Scene, ShaderMaterial, Vector3, WebGLRenderTarget, type WebGLRenderer,
 } from 'three';
 import noiseGlsl from '../shaders/noise.glsl?raw';
 
-/** World size covered by the two trench height maps around the skier. */
-export const TRACK_NEAR_SPAN = 44;
-export const TRACK_FAR_SPAN = 320;
+/** World size covered by the two height maps around the skier: fine enough for the outline of a ski, and the rest. */
+export const TRACK_NEAR_SPAN = 26;
+export const TRACK_FAR_SPAN = 130;
 export const TRACK_FAR_SIZE = 1024;
 
-const MAX_QUADS = 7000;
-const LIVE_QUADS = 2;
+const MAX_STAMPS = 6000;
+const LIVE = 2;
+const ATTRIBUTES = ['aPose', 'aMove', 'aCut', 'aRim'] as const;
 /** Birth time of tracks that never fade. */
 const FOREVER = 1e9;
 
-export interface TrenchPoint {
+/** One ski (or boot) pressed into the snow while it slides from where it was a moment ago to where it is now. */
+export interface Stamp {
+  /** Centre now. */
   x: number;
   z: number;
-  /** Unit vector pointing to the right of the trench (world XZ). */
-  rx: number;
-  rz: number;
+  /** Direction the ski points in (unit, world XZ). */
+  fx: number;
+  fz: number;
+  /** How far the centre came since the last stamp. */
+  dx: number;
+  dz: number;
+  halfLength: number;
   halfWidth: number;
+  /** Depth under the edge that carries the weight, in metres. */
   depth: number;
+  /** Sideways slope of the base: 0 = flat on the snow, positive = rolled onto the right edge. */
+  tilt: number;
   /** Snow pushed up on the left / right side, in metres. */
   bermL: number;
   bermR: number;
-  /** -1..1: which side of the floor is cut deeper by the edge. */
-  tilt: number;
   /** 0..1: how rough and chunky the disturbed snow is. */
   churn: number;
 }
 
 /**
- * Ski trenches as real relief. Every pass of a ski is kept as a ribbon; each frame the ribbons near
- * the skier are drawn top-down into two height maps, which displace and shade the terrain.
+ * Ski tracks as real relief. Every pass keeps the ski's outline, direction and edge angle; each frame the
+ * stamps near the skier are drawn top-down into two height maps, which displace and shade the terrain. So a
+ * straight run leaves two flat grooves, a carve a narrow cut that is deep on one side, a skid a wide scrape.
  * Redrawing instead of accumulating keeps the maps free of drift and lets them follow the skier.
  */
 export class TrackField {
@@ -43,11 +52,7 @@ export class TrackField {
   readonly nearRect = new Vector3(0, 0, TRACK_NEAR_SPAN);
   readonly farRect = new Vector3(0, 0, TRACK_FAR_SPAN);
 
-  private readonly frame = new Float32Array((MAX_QUADS + LIVE_QUADS) * 16); // centre xz, right xz
-  private readonly shape = new Float32Array((MAX_QUADS + LIVE_QUADS) * 16); // u, half width, depth, birth
-  private readonly side = new Float32Array((MAX_QUADS + LIVE_QUADS) * 16); // berm L, berm R, tilt, churn
-  private readonly attrs: BufferAttribute[];
-  private readonly geometry = new BufferGeometry();
+  private readonly pool = TrackField.allocate(LIVE + MAX_STAMPS, true);
   /** Tracks that were there before the run started; uploaded once per drop. */
   private readonly old: Mesh;
   private readonly material: ShaderMaterial;
@@ -69,22 +74,10 @@ export class TrackField {
     this.near = make(nearSize, true);
     this.far = make(TRACK_FAR_SIZE, true);
 
-    this.attrs = [this.frame, this.shape, this.side].map((arr) => {
-      const a = new BufferAttribute(arr, 4);
-      a.setUsage(DynamicDrawUsage);
-      return a;
-    });
-    this.geometry.setAttribute('aFrame', this.attrs[0]);
-    this.geometry.setAttribute('aShape', this.attrs[1]);
-    this.geometry.setAttribute('aSide', this.attrs[2]);
-    const index = new Uint32Array((MAX_QUADS + LIVE_QUADS) * 6);
-    for (let q = 0; q < MAX_QUADS + LIVE_QUADS; q++) index.set([0, 1, 2, 2, 1, 3].map((k) => q * 4 + k), q * 6);
-    this.geometry.setIndex(new BufferAttribute(index, 1));
-
     this.material = new ShaderMaterial({
       uniforms: {
         uRect: { value: new Vector3() },
-        uMinHalf: { value: 0 },
+        uTexel: { value: 0 },
         uTime: { value: 0 },
       },
       depthTest: false,
@@ -97,112 +90,140 @@ export class TrackField {
       blendDst: OneFactor,
       side: DoubleSide,
       vertexShader: /* glsl */ `
-        in vec4 aFrame;
-        in vec4 aShape;
-        in vec4 aSide;
+        in vec4 aPose; // centre xz, direction xz
+        in vec4 aMove; // travel xz, half length, half width
+        in vec4 aCut; // depth, tilt, churn, birth
+        in vec4 aRim; // berm left, berm right
         uniform vec3 uRect;
-        uniform float uMinHalf;
+        uniform float uTexel;
         uniform float uTime;
         out vec2 vWorld;
-        out float vAcross;
-        out vec4 vSide;
-        out vec3 vShape; // half width, outer half width, depth
+        out vec2 vLocal; // along and across the ski
+        flat out vec2 vMove;
+        flat out vec2 vHalf;
+        flat out vec3 vCut;
+        flat out vec2 vRim;
         void main() {
-          float fade = 1.0 - smoothstep(150.0, 260.0, uTime - aShape.w);
-          float hw = max(aShape.y, uMinHalf);
-          // A trench narrower than a texel is widened and made shallower to keep its volume.
-          float keep = fade * aShape.y / hw;
-          float outer = hw * 1.25 + 0.03 + 2.4 * max(aSide.x, aSide.y) + uMinHalf;
-          vAcross = aShape.x * outer;
-          vec2 p = aFrame.xy + aFrame.zw * vAcross;
-          vWorld = p;
-          vShape = vec3(hw, outer, aShape.z * keep);
-          vSide = vec4(aSide.xy * keep, aSide.z, aSide.w * fade);
-          gl_Position = vec4((p - uRect.xy) / uRect.z * 2.0, 0.0, 1.0);
+          float fade = 1.0 - smoothstep(150.0, 260.0, uTime - aCut.w);
+          vec2 fwd = aPose.zw, right = vec2(-fwd.y, fwd.x);
+          // A groove narrower than the map can hold is widened and made shallower to keep its volume.
+          float hw = max(aMove.w, uTexel * 0.75);
+          float keep = fade * aMove.w / hw;
+          vHalf = vec2(max(aMove.z, uTexel), hw);
+          vMove = vec2(dot(aMove.xy, fwd), dot(aMove.xy, right));
+          vCut = vec3(aCut.x * keep, aCut.y * keep, aCut.z * fade);
+          vRim = aRim.xy * keep;
+          vec2 margin = vHalf + 0.06 + uTexel + 2.6 * max(aRim.x, aRim.y);
+          vec2 lo = min(vec2(0.0), -vMove) - margin, hi = max(vec2(0.0), -vMove) + margin;
+          vLocal = mix(lo, hi, position.xy);
+          vWorld = aPose.xy + fwd * vLocal.x + right * vLocal.y;
+          gl_Position = vec4((vWorld - uRect.xy) / uRect.z * 2.0, 0.0, 1.0);
         }
       `,
       fragmentShader: /* glsl */ `
         ${noiseGlsl}
+        uniform float uTexel;
         in vec2 vWorld;
-        in float vAcross;
-        in vec4 vSide;
-        in vec3 vShape;
+        in vec2 vLocal;
+        flat in vec2 vMove;
+        flat in vec2 vHalf;
+        flat in vec3 vCut;
+        flat in vec2 vRim;
         void main() {
-          float churn = vSide.w;
-          // Turned and bent, or the noise grid shows as a tyre tread along a straight run.
-          vec2 lp = mat2(0.83, 0.56, -0.56, 0.83) * vWorld + (vec2(vnoise(vWorld * 2.3), vnoise(vWorld * 2.3 + 31.0)) - 0.5) * 0.5;
-          float lumps = vnoise(lp * 3.9) * 0.62 + vnoise(mat2(0.42, 0.91, -0.91, 0.42) * lp * 9.7) * 0.38;
-          float hw = vShape.x;
-          float x = vAcross + (lumps - 0.5) * 0.035 * (0.3 + churn);
-          float ax = abs(x);
-          float wall = 1.0 - smoothstep(hw * 0.55, hw * 1.15 + 0.012, ax);
-          // The base drags loose grains along: streaks in the direction of travel, no finer than the map can hold.
-          float scrape = vnoise(vec2(vAcross * 21.0 + 2.5 * vnoise(vWorld * 0.9), 3.0));
-          float depth = vShape.z * wall * (1.0 + 0.4 * vSide.z * clamp(x / hw, -1.0, 1.0)) * (1.0 - 0.22 * churn * lumps) * (0.72 + 0.50 * scrape);
-          float bermSide = mix(vSide.x, vSide.y, smoothstep(-0.02, 0.02, x));
-          float ramp = smoothstep(hw * 0.86, hw * 1.16 + 0.015, ax);
-          float fall = clamp((vShape.y - ax) / max(vShape.y - hw * 1.1, 1e-3), 0.0, 1.0);
-          float berm = bermSide * ramp * fall * fall * (3.0 - 2.0 * fall) * mix(1.0, 0.25 + 1.6 * lumps * lumps, 0.35 + 0.65 * churn);
-          float mark = churn * step(ax, vShape.y) * max(wall * 0.5, ramp * fall);
-          gl_FragColor = vec4(max(depth, 0.0), max(berm, 0.0), mark, 1.0);
+          // Where along its slide the ski came closest to this point; squeezed lengthwise, a ski is nearly round.
+          vec2 squeeze = vec2(vHalf.y / vHalf.x, 1.0);
+          vec2 back = -vMove * squeeze;
+          float t = clamp(dot(vLocal * squeeze, back) / max(dot(back, back), 1e-8), 0.0, 1.0);
+          vec2 q = vLocal + vMove * t;
+
+          vec2 bent = mat2(0.83, 0.56, -0.56, 0.83) * vWorld;
+          float lumps = vnoise(bent * 5.3) * 0.58 + vnoise(mat2(0.42, 0.91, -0.91, 0.42) * bent * 13.0) * 0.42;
+          float churn = vCut.z;
+          float s = q.x / vHalf.x;
+          // Outline of a ski: narrow in the middle, wide shoulders, round shovel and tail.
+          float shovel = clamp((s - 0.84) / 0.16, 0.0, 1.0), tail = clamp((-s - 0.93) / 0.07, 0.0, 1.0);
+          float w = vHalf.y * (0.86 + 0.14 * s * s) * sqrt(max(0.0, 1.0 - shovel * shovel)) * sqrt(max(0.0, 1.0 - 0.8 * tail * tail));
+          float x = q.y + (lumps - 0.5) * 0.022 * churn;
+          float soft = 0.009 + 0.012 * churn + uTexel * 0.5;
+          float ends = 1.0 - smoothstep(-soft, soft, abs(q.x) - vHalf.x);
+
+          float side = vCut.y >= 0.0 ? 1.0 : -1.0;
+          float slope = abs(vCut.y);
+          float slid = abs(vMove.y) / (abs(vMove.y) + 0.05); // 0 = runs along its length, 1 = thrown sideways
+          float fromEdge = w - side * x; // from the edge that carries the weight towards the other one
+          float width = min(2.0 * w, slope > 1e-3 ? vCut.x / slope : 9.0);
+          width = mix(width, 2.0 * w, slid);
+          // The tip and tail bend up and press less; thrown sideways, the scrape peters out towards them.
+          float press = 1.0 - mix(0.65, 1.0, slid) * smoothstep(mix(0.62, 0.30 + 0.35 * lumps, slid), 1.0, abs(s));
+          float floorDepth = mix(max(0.0, vCut.x - slope * max(fromEdge, 0.0)), vCut.x, slid);
+          float wall = smoothstep(-soft, soft, fromEdge) * (1.0 - smoothstep(-soft, soft, fromEdge - width)) * ends;
+          // Thrown sideways, every nick along the edge draws its own line in the direction of travel.
+          float lines = vnoise(vec2(q.x * 9.0, 3.0)) * 0.6 + vnoise(vec2(q.x * 23.0, 9.0)) * 0.4;
+          float depth = floorDepth * press * wall * mix(1.0, 0.72 + 0.50 * lines, slid) * (1.0 - 0.30 * churn * lumps);
+
+          // The snow that had to go somewhere: a rim along both sides, crumbly where much was moved.
+          float engaged = side > 0.0 ? vRim.y : vRim.x, open = side > 0.0 ? vRim.x : vRim.y;
+          float o = fromEdge < width * 0.5 ? -fromEdge : fromEdge - width;
+          float height = fromEdge < width * 0.5 ? engaged : open;
+          float reach = 0.028 + uTexel * 0.5 + 2.4 * height;
+          float slopeOut = clamp(1.0 - o / reach, 0.0, 1.0);
+          float rim = height * smoothstep(-soft, soft, o) * slopeOut * slopeOut * ends * press * mix(1.0, 0.35 + 1.3 * lumps, 0.25 + 0.75 * churn);
+          float mark = churn * max(wall * (0.25 + 0.55 * slid), smoothstep(0.0, 0.004, rim));
+          gl_FragColor = vec4(max(depth, 0.0), max(rim, 0.0), mark, step(1e-4, wall + rim));
         }
       `,
     });
-    const mesh = new Mesh(this.geometry, this.material);
-    this.old = new Mesh(new BufferGeometry(), this.material);
-    for (const m of [mesh, this.old]) {
+    this.old = new Mesh(TrackField.allocate(1, false), this.material);
+    this.old.visible = false;
+    for (const m of [new Mesh(this.pool, this.material), this.old]) {
       m.frustumCulled = false;
       this.scene.add(m);
     }
   }
 
-  private static fill(
-    into: readonly Float32Array[], quad: number, a: TrenchPoint, b: TrenchPoint, birthA: number, birthB: number,
-  ): void {
-    const [frame, shape, side] = into;
-    for (let k = 0; k < 4; k++) {
-      const p = k < 2 ? a : b;
-      const o = quad * 16 + k * 4;
-      frame.set([p.x, p.z, p.rx, p.rz], o);
-      shape.set([k & 1 ? 1 : -1, p.halfWidth, p.depth, k < 2 ? birthA : birthB], o);
-      side.set([p.bermL, p.bermR, p.tilt, p.churn], o);
+  private static allocate(count: number, dynamic: boolean): InstancedBufferGeometry {
+    const geometry = new InstancedBufferGeometry();
+    geometry.setAttribute('position', new BufferAttribute(new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 0]), 3));
+    geometry.setIndex([0, 1, 2, 2, 1, 3]);
+    for (const name of ATTRIBUTES) {
+      const attr = new InstancedBufferAttribute(new Float32Array(count * 4), 4);
+      if (dynamic) attr.setUsage(DynamicDrawUsage);
+      geometry.setAttribute(name, attr);
     }
+    return geometry;
+  }
+
+  private static write(geometry: InstancedBufferGeometry, i: number, s: Stamp, birth: number): void {
+    const values = [s.x, s.z, s.fx, s.fz, s.dx, s.dz, s.halfLength, s.halfWidth, s.depth, s.tilt, s.churn, birth, s.bermL, s.bermR, 0, 0];
+    ATTRIBUTES.forEach((name, k) => {
+      const attr = geometry.getAttribute(name) as InstancedBufferAttribute;
+      attr.set(values.slice(k * 4, k * 4 + 4), i * 4);
+      attr.addUpdateRange(i * 4, 4);
+      attr.needsUpdate = true;
+    });
   }
 
   /** Replace the tracks left by earlier skiers. */
-  setOld(segments: readonly (readonly [TrenchPoint, TrenchPoint])[]): void {
-    const arrays = [0, 1, 2].map(() => new Float32Array(segments.length * 16));
-    const index = new Uint32Array(segments.length * 6);
-    segments.forEach(([a, b], q) => {
-      TrackField.fill(arrays, q, a, b, FOREVER, FOREVER);
-      index.set([0, 1, 2, 2, 1, 3].map((k) => q * 4 + k), q * 6);
-    });
-    const geometry = new BufferGeometry();
-    ['aFrame', 'aShape', 'aSide'].forEach((name, i) => geometry.setAttribute(name, new BufferAttribute(arrays[i], 4)));
-    geometry.setIndex(new BufferAttribute(index, 1));
+  setOld(stamps: readonly Stamp[]): void {
     this.old.geometry.dispose();
+    const geometry = TrackField.allocate(Math.max(1, stamps.length), false);
+    stamps.forEach((s, i) => TrackField.write(geometry, i, s, FOREVER));
+    for (const name of ATTRIBUTES) (geometry.getAttribute(name) as InstancedBufferAttribute).clearUpdateRanges();
+    geometry.instanceCount = stamps.length;
     this.old.geometry = geometry;
+    this.old.visible = stamps.length > 0;
   }
 
-  private write(quad: number, a: TrenchPoint, b: TrenchPoint, birthA: number, birthB: number): void {
-    const base = quad * 16;
-    TrackField.fill([this.frame, this.shape, this.side], quad, a, b, birthA, birthB);
-    for (const attr of this.attrs) {
-      attr.addUpdateRange(base, 16);
-      attr.needsUpdate = true;
-    }
-  }
-
-  /** Append a finished piece of trench. */
-  addSegment(a: TrenchPoint, b: TrenchPoint, birthA: number, birthB: number): void {
-    this.write(LIVE_QUADS + this.cursor, a, b, birthA, birthB);
-    this.cursor = (this.cursor + 1) % MAX_QUADS;
-    this.used = Math.min(MAX_QUADS, this.used + 1);
+  /** Leave a stamp in the snow. */
+  add(stamp: Stamp, now: number): void {
+    TrackField.write(this.pool, LIVE + this.cursor, stamp, now);
+    this.cursor = (this.cursor + 1) % MAX_STAMPS;
+    this.used = Math.min(MAX_STAMPS, this.used + 1);
   }
 
   /** The dent directly under each ski, updated every frame. */
-  setLive(ski: 0 | 1, tail: TrenchPoint, tip: TrenchPoint, now: number): void {
-    this.write(ski, tail, tip, now, now);
+  setLive(ski: 0 | 1, stamp: Stamp, now: number): void {
+    TrackField.write(this.pool, ski, stamp, now);
   }
 
   clear(): void {
@@ -216,7 +237,7 @@ export class TrackField {
     const clearAlpha = renderer.getClearAlpha();
     renderer.setClearAlpha(0);
     renderer.autoClear = true;
-    this.geometry.setDrawRange(0, (LIVE_QUADS + this.used) * 6);
+    this.pool.instanceCount = LIVE + this.used;
     const u = this.material.uniforms;
     u.uTime.value = now;
     for (const [target, rect] of [[this.near, this.nearRect], [this.far, this.farRect]] as const) {
@@ -225,7 +246,7 @@ export class TrackField {
       rect.x = Math.round(centerX / texel) * texel;
       rect.y = Math.round(centerZ / texel) * texel;
       (u.uRect.value as Vector3).copy(rect);
-      u.uMinHalf.value = target === this.far ? texel * 0.8 : 0;
+      u.uTexel.value = texel;
       renderer.setRenderTarget(target);
       renderer.render(this.scene, this.camera);
     }

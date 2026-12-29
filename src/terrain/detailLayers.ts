@@ -32,9 +32,9 @@ export const LAYER_IDS = Object.keys(DETAIL_LAYERS) as LayerId[];
 export function layerWeights(crust: number, ice: number, rock: number, wind: number): Record<LayerId, number> {
   const snow = 1 - rock;
   // The wind map also varies the pillows from place to place, which breaks up the repeating tile.
-  const softness = snow * (1.35 - 0.9 * wind) * (1 - 0.65 * crust) * (1 - 0.8 * ice);
+  const softness = snow * (1.05 - 0.6 * wind) * (1 - 0.65 * crust) * (1 - 0.8 * ice);
   // Sheltered powder stays silky; only wind-exposed patches are carved.
-  const carved = snow * Math.min(1, 0.05 + 0.4 * smoothstep(0.48, 0.7, wind) + 0.75 * crust) * (1 - 0.72 * ice);
+  const carved = snow * Math.min(1, 0.03 + 0.14 * smoothstep(0.48, 0.7, wind) + 0.26 * crust) * (1 - 0.72 * ice);
   return { softA: softness, softB: softness, sastA: carved, sastB: carved, rockA: rock };
 }
 

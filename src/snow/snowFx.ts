@@ -1,15 +1,17 @@
 import { IS_MOBILE } from '../core/env';
-import { approach, clamp, smoothstep } from '../core/math';
+import { approach, clamp, smoothstep, wrapAngle } from '../core/math';
 import type { SkierState } from '../skier/state';
 import { SURFACE_PHYSICS } from '../skier/surfaces';
 import type { SnowChunks, SnowSpray } from './particles';
-import type { TrackField, TrenchPoint } from './trackField';
+import type { Stamp, TrackField } from './trackField';
 
 export const SKI_STANCE = 0.155;
 export const SKI_TAIL = 0.86;
 export const SKI_TIP = 0.92;
-const SKI_HALF_WIDTH = 0.082;
-const SAMPLE_DISTANCE = 0.3;
+/** A little wider than the ski itself: the walls crumble. */
+const SKI_HALF_WIDTH = 0.071;
+const SKI_HALF_LENGTH = (SKI_TAIL + SKI_TIP) / 2;
+const SAMPLE_DISTANCE = 0.35;
 
 /** Extra yaw of the skis while braking sideways. */
 export const brakeTwist = (s: SkierState): number => s.brakeAmt * (s.edgeAngle >= 0 ? 1.05 : -1.05);
@@ -18,10 +20,8 @@ export const brakeTwist = (s: SkierState): number => s.brakeAmt * (s.edgeAngle >
 export class SnowFx {
   /** Current sink depth in metres, smoothed over surface changes. */
   sink = 0.1;
-  private prev: [TrenchPoint, TrenchPoint] | null = null;
-  private prevTime = 0;
-  private lastX = 0;
-  private lastZ = 0;
+  /** Ski centres at the last stamp: left xz, right xz. */
+  private prev: [number, number, number, number] | null = null;
 
   constructor(
     private readonly skier: SkierState,
@@ -48,63 +48,67 @@ export class SnowFx {
     this.updateLive(this.sink, now);
 
     const speed = Math.hypot(s.vel.x, s.vel.z);
-    if (surf.sink > 0 && speed > 0.3) this.updateTrench(speed, now);
+    if (surf.sink > 0 && speed > 0.3) this.updateTrench(now);
     else this.prev = null;
     if (speed > 2.5) this.throwSnow(dt, speed);
   }
 
-  private updateLive(sink: number, now: number): void {
+  /** Both skis as they press into the snow now, with the direction they really slide in. */
+  private stamps(sink: number): [Stamp, Stamp] {
     const s = this.skier;
-    const yaw = s.skiYaw + brakeTwist(s);
+    const surf = SURFACE_PHYSICS[s.surface];
+    const speed = Math.hypot(s.vel.x, s.vel.z);
+    let yaw = s.skiYaw + brakeTwist(s);
+    let slip = 0;
+    if (speed > 0.8) {
+      // A carved ski bends and follows its own groove; only beyond a few degrees does it start to smear.
+      const travel = Math.atan2(-s.vel.x, -s.vel.z);
+      let off = wrapAngle(yaw - travel);
+      const turned = Math.abs(off) > Math.PI / 2 ? Math.sign(off) * Math.PI : 0;
+      off -= turned;
+      off = Math.sign(off) * Math.max(0, Math.abs(off) - 0.1);
+      yaw = travel + turned + off;
+      slip = Math.abs(Math.sin(off));
+    }
     const fx = -Math.sin(yaw);
     const fz = -Math.cos(yaw);
-    const rx = -fz;
-    const rz = fx;
-    for (const ski of [0, 1] as const) {
-      const side = ski === 0 ? -SKI_STANCE : SKI_STANCE;
-      const cx = s.pos.x + rx * side;
-      const cz = s.pos.z + rz * side;
-      const point = (along: number, depth: number): TrenchPoint => ({
-        x: cx + fx * along, z: cz + fz * along, rx, rz, halfWidth: SKI_HALF_WIDTH, depth,
-        bermL: sink * 0.16, bermR: sink * 0.16, tilt: 0, churn: 0.3,
-      });
-      this.tracks.setLive(ski, point(-SKI_TAIL, sink), point(SKI_TIP + 0.04, sink * 0.9), now);
-    }
+    const bite = Math.abs(Math.sin(s.edgeAngle)) * clamp(speed / 10, 0.25, 1);
+    const rolled = Math.tan(Math.abs(s.edgeAngle) * 0.8);
+    const left = s.edgeAngle > 0; // turning left: both skis stand on their left edges
+    return ([-SKI_STANCE, SKI_STANCE] as const).map((side): Stamp => {
+      // The outer ski carries most of the weight.
+      const load = 1 + (side > 0 === left ? 0.18 : -0.35) * bite;
+      const depth = sink === 0 ? 0 : (Math.max(sink, 0.016) * (1 + 0.9 * bite) * load) / (1 + 1.4 * slip);
+      // However far it is rolled over, the edge leaves a cut one can see.
+      const tilt = Math.min(rolled, depth / (0.75 * SKI_HALF_WIDTH)) * (left ? -1 : 1);
+      const rim = depth * (0.13 + 0.5 * slip);
+      const thrown = depth * (0.55 * bite + 0.35 * slip);
+      return {
+        x: s.pos.x - fz * side, z: s.pos.z + fx * side, fx, fz, dx: 0, dz: 0, halfLength: SKI_HALF_LENGTH, halfWidth: SKI_HALF_WIDTH, depth, tilt,
+        // Snow is thrown to the outside of the turn.
+        bermL: rim + (left ? 0 : thrown), bermR: rim + (left ? thrown : 0),
+        churn: surf.churn * clamp(0.1 + 0.5 * bite * bite + 0.8 * slip, 0, 1),
+      };
+    }) as [Stamp, Stamp];
   }
 
-  private updateTrench(speed: number, now: number): void {
-    const s = this.skier;
-    if (this.prev && Math.hypot(s.pos.x - this.lastX, s.pos.z - this.lastZ) < SAMPLE_DISTANCE) return;
-    const surf = SURFACE_PHYSICS[s.surface];
-    const mx = s.vel.x / speed;
-    const mz = s.vel.z / speed;
-    const yaw = s.skiYaw + brakeTwist(s);
-    const fx = -Math.sin(yaw);
-    const fz = -Math.cos(yaw);
-    // Share of the ski length that sweeps sideways through the snow.
-    const slip = Math.min(1, Math.abs(mx * fz - mz * fx));
-    const edge = Math.sin(s.edgeAngle);
-    const bite = Math.abs(edge) * clamp(speed / 14, 0, 1);
-    const halfWidth = SKI_HALF_WIDTH + slip * 0.62 + bite * 0.045;
-    const depth = (this.sink * (1 + 0.55 * bite)) / (1 + slip * 0.9);
-    const rim = this.sink * (0.2 + 0.25 * bite + 0.55 * slip);
-    const thrown = surf.sink * bite * 0.75;
-    const pts = ([-SKI_STANCE, SKI_STANCE] as const).map(
-      (side): TrenchPoint => ({
-        x: s.pos.x - fz * side, z: s.pos.z + fx * side, rx: -mz, rz: mx, halfWidth, depth,
-        // Snow is thrown to the outside of the turn (edge > 0 turns left).
-        bermL: rim + (edge < 0 ? thrown : 0), bermR: rim + (edge > 0 ? thrown : 0),
-        tilt: -edge, churn: surf.churn * clamp(0.3 + bite * 0.6 + slip, 0, 1),
-      }),
-    ) as [TrenchPoint, TrenchPoint];
-    if (this.prev) {
-      this.tracks.addSegment(this.prev[0], pts[0], this.prevTime, now);
-      this.tracks.addSegment(this.prev[1], pts[1], this.prevTime, now);
-    }
-    this.prev = pts;
-    this.prevTime = now;
-    this.lastX = s.pos.x;
-    this.lastZ = s.pos.z;
+  private updateLive(sink: number, now: number): void {
+    this.stamps(sink).forEach((stamp, i) => this.tracks.setLive(i as 0 | 1, stamp, now));
+  }
+
+  private updateTrench(now: number): void {
+    const { x, z } = this.skier.pos;
+    const { prev } = this;
+    if (prev && Math.hypot(x - (prev[0] + prev[2]) / 2, z - (prev[1] + prev[3]) / 2) < SAMPLE_DISTANCE) return;
+    const pair = this.stamps(this.sink);
+    pair.forEach((stamp, i) => {
+      if (prev) {
+        stamp.dx = stamp.x - prev[i * 2];
+        stamp.dz = stamp.z - prev[i * 2 + 1];
+      }
+      this.tracks.add(stamp, now);
+    });
+    this.prev = [pair[0].x, pair[0].z, pair[1].x, pair[1].z];
   }
 
   private throwSnow(dt: number, speed: number): void {
@@ -230,7 +234,7 @@ export class SnowFx {
     // Spawned in the path of travel, low enough to stream past on both sides: the strongest cue for speed.
     // In a fall there is no snow surface rushing by, so the air itself has to carry it.
     const { airTime, speedKmh, grounded } = this.skier;
-    const fall = grounded ? 0 : smoothstep(0.2, 1.2, airTime) * clamp((speedKmh - 40) / 110, 0, 1);
+    const fall = grounded ? 0 : smoothstep(0.15, 0.85, airTime) * clamp((speedKmh - 40) / 110, 0, 1);
     const rush = clamp((speedKmh - 12) / 70, 0, 1) * (6 + Math.max(fall * 26, clamp((speedKmh - 90) / 90, 0, 1) * 12)) * budget;
     const speed = v.length() || 1;
     const fx = v.x / speed;
