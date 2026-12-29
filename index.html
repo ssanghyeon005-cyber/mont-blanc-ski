@@ -3,38 +3,41 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <meta name="description" content="First-person 3D freeride ski sim on real Chamonix / Mont Blanc AWS Terrarium DEM terrain — carve deep powder, wind crust & glacial ice." />
+  <meta name="description" content="First-person 3D ski descent of Mount Everest on real AWS Terrarium elevation data." />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230d1b2e'/%3E%3Cpath d='M8 49L27 17l9 14 7-10 13 28z' fill='%23dce8f7'/%3E%3Cpath d='M27 17l-5 12 5-3 4 5 5-0z' fill='%23ffffff'/%3E%3Cpath d='M8 49h48v4H8z' fill='%23e84a27'/%3E%3C/svg%3E" />
-  <title>CHAMONIX · Mont Blanc Off-Piste Freeride Simulator</title>
+  <title>EVEREST · Summit Ski Descent</title>
   <meta property="og:type" content="website" />
-  <meta property="og:title" content="몽블랑 스키 · 폰에서 바로 타기" />
-  <meta property="og:description" content="실제 몽블랑 지형을 1인칭으로 활강하는 무료 스키 게임. 설치와 로그인 없이 터치나 기울이기로 조작합니다." />
+  <meta property="og:title" content="에베레스트 스키 · 폰에서 바로 타기" />
+  <meta property="og:description" content="에베레스트 정상 8,849m에서 1인칭으로 활강하는 무료 스키 게임. 설치와 로그인 없이 조이스틱이나 자이로로 조작합니다." />
   <meta property="og:url" content="https://ssanghyeon005-cyber.github.io/mont-blanc-ski/" />
   <meta property="og:image" content="https://ssanghyeon005-cyber.github.io/mont-blanc-ski/preview.jpg" />
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
-  <meta name="apple-mobile-web-app-title" content="몽블랑 스키" />
+  <meta name="apple-mobile-web-app-title" content="에베레스트 스키" />
   <meta name="theme-color" content="#0d1b2e" />
-  <script type="module" crossorigin src="./assets/index-C8LbAMg-.js"></script>
-  <link rel="stylesheet" crossorigin href="./assets/index-BNS0cRBx.css">
+  <script type="module" crossorigin src="./assets/index-bYlQjizO.js"></script>
+  <link rel="stylesheet" crossorigin href="./assets/index-Bk5bNpxJ.css">
 </head>
 <body>
-  <main role="main" aria-label="Chamonix Ski Simulator">
-  <canvas id="viewport" aria-label="3D Chamonix alpine skiing viewport"></canvas>
+  <main role="main" aria-label="Everest Ski Simulator">
+  <canvas id="viewport" aria-label="3D Everest skiing viewport"></canvas>
 
   <div id="loader" role="status" aria-live="polite">
     <div class="spinner" id="loaderSpinner"></div>
-    <div class="loader-title" role="heading" aria-level="2">CHAMONIX · MONT BLANC</div>
-    <div class="loader-sub" id="loaderMsg">Three.js 엔진 및 샤모니 DEM 타일 준비 중...</div>
+    <div class="loader-title" role="heading" aria-level="2">EVEREST · 8,849 M</div>
+    <div class="loader-sub" id="loaderMsg">Three.js 엔진 및 에베레스트 지형 준비 중...</div>
     <button class="loader-retry" id="loaderRetry" type="button" onclick="location.reload()">다시 시도</button>
   </div>
 
   <div id="startOverlay">
     <div class="start-card">
-      <div class="start-kicker">Chamonix · Massif du Mont-Blanc · AWS Terrarium DEM</div>
+      <div class="start-kicker">Everest · Himalaya · AWS Terrarium DEM</div>
       <h1 class="start-title">DROP IN</h1>
-      <div class="start-cta"><span class="start-cta-desktop">Click to drop in &amp; lock <strong>free head-look</strong> · <kbd>A</kbd>/<kbd>D</kbd> edge &amp; carve · <kbd>W</kbd>/<kbd>F</kbd> pole / tuck · <kbd>Q</kbd>/<kbd>E</kbd> alt-pole · <kbd>Shift</kbd> hockey-stop · <kbd>Space</kbd> pop</span><span class="start-cta-touch">Tap to drop in · Drag <strong>left</strong> to carve, tuck &amp; brake · Drag <strong>right</strong> to look around · Use <strong>POLE / SWITCH / POP</strong> buttons</span></div>
-      <button class="start-gyro" id="btnStartGyro" type="button" hidden>기울여서 조작하기 (GYRO)</button>
+      <div class="start-cta"><span class="start-cta-desktop">Click to drop in &amp; lock <strong>free head-look</strong> · <kbd>A</kbd>/<kbd>D</kbd> edge &amp; carve · <kbd>W</kbd>/<kbd>F</kbd> pole / tuck · <kbd>Q</kbd>/<kbd>E</kbd> alt-pole · <kbd>Shift</kbd> hockey-stop · <kbd>Space</kbd> pop</span><span class="start-cta-touch">조작 방식을 골라 출발하세요. 화면 <strong>오른쪽</strong>을 끌면 주변을 둘러봅니다. ⚙에서 언제든 바꿀 수 있어요.</span></div>
+      <div class="ctl-pick" id="ctlPick" role="group" aria-label="조작 방식" hidden>
+        <button class="ctl-btn" id="btnStartStick" type="button"><b>조이스틱</b><span>왼쪽 스틱을 밀어서</span></button>
+        <button class="ctl-btn" id="btnStartGyro" type="button"><b>자이로</b><span>폰을 기울여서</span></button>
+      </div>
       <div class="start-gyro-note" id="startGyroNote" role="status" hidden></div>
     </div>
   </div>
@@ -42,7 +45,7 @@
   <div id="rawRecPill">
     <span class="rec-dot"></span>
     <span id="rawRecTime">REC 00:00</span>
-    <span class="raw-meta" id="rawRecMeta">4K · 60 · 3540m</span>
+    <span class="raw-meta" id="rawRecMeta">4K · 60 · 8849m</span>
   </div>
 
   <div id="hud">
@@ -51,14 +54,14 @@
     <div class="top-left">
       <div class="zone-pill">
         <span class="rec-dot"></span>
-        <span id="zoneName">VALLÉE BLANCHE — COL DU MIDI</span>
+        <span id="zoneName">EVEREST SUMMIT — ROOF OF THE WORLD</span>
       </div>
       <div id="dropMenu"></div>
     </div>
 
     <div class="top-right-wrap">
       <div class="top-right">
-        <button class="hud-btn" id="btnLight" title="Cycle alpine lighting (T)"><span id="lightName">15:30 ALPINE SUN</span></button>
+        <button class="hud-btn" id="btnLight" title="Cycle lighting (T)"><span id="lightName">15:30 HIMALAYAN SUN</span></button>
         <button class="hud-btn" id="btnCam" title="Cycle Helmet / Chesty / Visor POV camera (C)"><span id="camName">HELMET POV</span></button>
         <button class="hud-btn" id="btnReset" title="Reset to drop-in (R)">RESET</button>
         <button class="hud-btn" id="btnSound" title="Toggle Web Audio (M)">AUDIO</button>
@@ -85,7 +88,7 @@
           <button class="seg-btn" data-q="med">MED</button>
           <button class="seg-btn" data-q="low">LOW</button>
         </div>
-        <div class="set-sub" id="setQualDetail">Adaptive DPR · Alpine Shaders</div>
+        <div class="set-sub" id="setQualDetail">Adaptive DPR</div>
       </div>
       <div class="set-row">
         <div class="set-lbl"><span>AUDIO VOLUME</span><span class="set-val" id="setVolVal">100%</span></div>
@@ -95,9 +98,12 @@
         <div class="set-lbl"><span>LOOK SENSITIVITY</span><span class="set-val" id="setSensVal">1.0×</span></div>
         <input type="range" class="set-slider" id="setSensSlider" aria-label="Look sensitivity" min="40" max="220" step="5" value="100" />
       </div>
-      <div class="set-row-inline" id="setGyroRow">
-        <span class="set-lbl">GYRO STEERING</span>
-        <button class="set-toggle" id="setGyro">OFF</button>
+      <div class="set-row" id="setCtlRow" hidden>
+        <div class="set-lbl"><span>조작 방식 · CONTROLS</span></div>
+        <div class="seg-group two" id="setCtlGroup">
+          <button class="seg-btn" data-ctl="stick">조이스틱</button>
+          <button class="seg-btn" data-ctl="gyro">자이로</button>
+        </div>
       </div>
       <div class="set-row" id="setTiltRow" hidden>
         <div class="set-lbl"><span>GYRO SENSITIVITY</span><span class="set-val" id="setTiltVal">1.0×</span></div>
@@ -136,7 +142,7 @@
         <span class="spd-unit">KM/H</span>
       </div>
       <div class="meta-grid">
-        <div class="stat"><span class="stat-k">ALT</span><span class="stat-v" id="altVal">3540</span></div>
+        <div class="stat"><span class="stat-k">ALT</span><span class="stat-v" id="altVal">8849</span></div>
         <div class="stat"><span class="stat-k">SLOPE</span><span class="stat-v" id="slopeVal">23°</span></div>
         <div class="stat"><span class="stat-k">EDGE</span><span class="stat-v" id="edgeVal">FLAT</span></div>
         <div class="stat"><span class="stat-k">DROP</span><span class="stat-v" id="dropVal">0m</span></div>
@@ -163,6 +169,7 @@
       <div><strong>SKI:</strong> <kbd>A</kbd>/<kbd>D</kbd> Edge/Carve · <kbd>W</kbd>/<kbd>F</kbd> Pole/Tuck · <kbd>Q</kbd>/<kbd>E</kbd> Alt-Pole · <kbd>S</kbd> Float · <kbd>Shift</kbd> Stop · <kbd>Space</kbd> Pop</div>
       <div><strong>WORLD:</strong> <kbd>X</kbd> Switch · <kbd>1</kbd>-<kbd>0</kbd> Drop Lines · <kbd>C</kbd> Cam · <kbd>T</kbd> Light · <kbd>R</kbd> Reset · <kbd>M</kbd> Mute · <kbd>H</kbd> HUD · <kbd>O</kbd> Settings</div>
     </div>
+    <div id="stick" aria-hidden="true" hidden><i id="stickKnob"></i></div>
     <div id="touchControls" role="group" aria-label="Touch Controls">
       <button class="touch-btn" id="btnTouchCenter" type="button" aria-label="Make this phone position neutral" hidden>CENTER</button>
       <button class="touch-btn" id="btnTouchPole" type="button" aria-label="Pole push">POLE</button>
@@ -171,7 +178,7 @@
     </div>
   </div>
   </main>
-  <footer id="demAttr" role="contentinfo" aria-label="Terrain Data Attribution">Loading Chamonix / Mont Blanc Elevation Data...</footer>
+  <footer id="demAttr" role="contentinfo" aria-label="Terrain Data Attribution">Loading Everest Elevation Data...</footer>
 
   <!-- Mobile & WebView Boot Watchdog (no importmap required) -->
   <script>
