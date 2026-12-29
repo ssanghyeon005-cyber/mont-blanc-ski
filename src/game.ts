@@ -86,10 +86,10 @@ export class Game implements GameActions {
 
     this.physics = new SkiPhysics(this.skier, this.input, field, this.settings, this.audio, {
       onLand: (airTime, impact) => {
-        if (airTime <= 0.28) return;
+        if (airTime > 0.15 && impact > 2.5) this.fx.land(impact);
+        if (airTime < 1) return; // knocks on the way down are no landings
         const heavy = impact > 13.5;
         showToast(`${heavy ? 'HEAVY LANDING' : 'STOMPED'} · ${airTime.toFixed(1)}s AIR`, heavy ? 'sketchy' : 'stomped');
-        this.fx.land(impact);
       },
       onBoundary: () => showToast('MASSIF BOUNDARY · PRESS R OR 1-0 TO DROP IN'),
     });
@@ -225,7 +225,7 @@ export class Game implements GameActions {
     this.fx.update(dt, elapsed);
     this.cameraRig.update(dt, elapsed, storm, this.fx.sink);
     this.cameraRig.writeShadow(this.terrain.bodyA, this.terrain.bodyB);
-    this.fx.ambient(camera.position.x, camera.position.y, camera.position.z, s.skiYaw + s.headYaw, storm, dt);
+    this.fx.ambient(camera.position.x, camera.position.y, camera.position.z, s.viewYaw + s.headYaw, storm, dt);
     lighting.setLocalSun(approach(u.uLocalSun.value, this.sunAt(s.pos), dt * 8));
     this.scene.environmentIntensity = 0.62 + 0.38 * u.uLocalSun.value;
     this.fx.spray.update(dt, storm, s.vel);

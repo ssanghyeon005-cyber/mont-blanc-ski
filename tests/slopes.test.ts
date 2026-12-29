@@ -122,7 +122,7 @@ describe('uphill and downhill', () => {
 
   it('leaves the snow over a sharp crest and lands on the far side', () => {
     const h = hill((z) => (z > -20 ? 0 : (z + 20) * Math.tan(35 * DEG2RAD)));
-    push(h, 22, 0); // the legs soak up the same crest at a gentler pace
+    push(h, 16, 0);
     let air = 0;
     h.run(4, () => (air = Math.max(air, h.skier.airTime)));
     expect(air).toBeGreaterThan(0.3);
@@ -189,23 +189,24 @@ describe('in the air', () => {
     h.skier.vel.set(0, 0, -20);
   };
 
-  it('steering does nothing without snow under the skis', () => {
+  it('steering only nudges: far less turn than on the snow, and a slight drift to that side', () => {
     const h = hill(ramp(-30));
     launch(h);
     h.input.keys.add('KeyA');
     h.run(0.8);
     expect(h.skier.grounded).toBe(false);
-    expect(h.skier.skiYaw).toBeCloseTo(0, 5);
-    expect(h.skier.edgeAngle).toBeCloseTo(0, 5);
+    expect(h.skier.skiYaw).toBeGreaterThan(0.2);
+    expect(h.skier.skiYaw).toBeLessThan(0.6);
+    expect(h.skier.vel.x).toBeLessThan(-1);
+    expect(h.skier.vel.x).toBeGreaterThan(-6);
   });
 
-  it('the turn begun on the snow carries on, whatever the player steers, and dies away', () => {
+  it('the turn begun on the snow carries on and dies away', () => {
     const h = hill(ramp(-15));
     push(h, 14, -15);
     h.input.keys.add('KeyA');
     h.run(0.8);
     h.input.keys.clear();
-    h.input.keys.add('KeyD');
     const start = h.skier.skiYaw;
     launch(h);
     h.run(0.4);
@@ -218,19 +219,37 @@ describe('in the air', () => {
     expect(late).toBeLessThan(early);
   });
 
-  it('falling down a wall means knocking against it, not one smooth landing', () => {
-    const wall = hill(ramp(-62));
-    wall.skier.pos.y += 25;
-    wall.skier.grounded = false;
-    wall.skier.vel.set(0, 0, -10);
-    wall.run(4);
-    expect(wall.events.landings).toBeGreaterThan(1);
-    const slope = hill(ramp(-25));
-    slope.skier.pos.y += 25;
-    slope.skier.grounded = false;
-    slope.skier.vel.set(0, 0, -10);
-    slope.run(4);
-    expect(slope.events.landings).toBe(1);
+  it('a fall down a face bends towards it and is never thrown far off again', () => {
+    const face = ramp(-60);
+    const h = hill((z) => (z > -10 ? 0 : face(z + 10)));
+    push(h, 25, 0);
+    let first = 0;
+    let highest = 0;
+    let t = 0;
+    h.run(8, () => {
+      t += 1 / 80;
+      const above = h.skier.pos.y - (h.skier.pos.z > -10 ? 0 : face(h.skier.pos.z + 10));
+      if (!first && h.skier.grounded && h.skier.pos.z < -20) first = t;
+      if (first) highest = Math.max(highest, above);
+    });
+    expect(first).toBeGreaterThan(0);
+    expect(first).toBeLessThan(5); // in free fall it would take over eight seconds
+    expect(highest).toBeLessThan(2.5);
+  });
+
+  it('the eyes return to the direction of travel once the player stops looking around', () => {
+    const h = hill(ramp(-20));
+    push(h, 15, -20);
+    h.input.lookDeltaX = 300;
+    h.run(0.2);
+    const turned = Math.abs(h.skier.headYaw);
+    expect(turned).toBeGreaterThan(0.4);
+    h.input.lookHeld = true;
+    h.run(3);
+    expect(Math.abs(h.skier.headYaw)).toBeCloseTo(turned, 3);
+    h.input.lookHeld = false;
+    h.run(5);
+    expect(Math.abs(h.skier.headYaw)).toBeLessThan(0.1);
   });
 });
 

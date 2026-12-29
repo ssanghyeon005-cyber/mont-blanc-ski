@@ -17,6 +17,8 @@ export class InputState {
   pointerLocked = false;
   lookDeltaX = 0;
   lookDeltaY = 0;
+  /** A finger rests on the looking half of the screen. */
+  lookHeld = false;
   centerHeadRequested = false;
   readonly tilt = new Tilt();
   private gpSteer = 0;
@@ -68,6 +70,7 @@ export class InputState {
   }
   releaseAll(): void {
     this.keys.clear();
+    this.lookHeld = false;
     this.releaseTouchStick();
     this.touchPoleHeld = false;
     this.touchPopHeld = false;

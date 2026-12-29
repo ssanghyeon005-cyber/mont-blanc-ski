@@ -8,25 +8,26 @@ import type { SkierState } from './state';
 import { SURFACE_PHYSICS } from './surfaces';
 
 const G = 9.81;
-/** Falling and riding downhill pull harder than real gravity: a mountain this size feels slow without it. */
-const DOWNHILL_PULL = 1.6;
-const FALL_PULL = 5;
-/** Around this speed (m/s) the air starts to push back much harder, so runs get fast quickly without ending up supersonic. */
-const AIR_WALL = 88;
 /** Legs reach for the snow over rollers: how much harder than gravity a crest has to drop away before the skis leave it. */
-const CREST_HOLD = 3.2;
-/** Weight one feels on the way up: a jump is short, and a fast run dies quickly on a counter-slope. */
-const RISE_PULL = 1.9;
-const CLIMB_PULL = 1.35;
-/** How fast a fall bends towards the vertical, rad/s, on top of the pull. It keeps the skier close to the wall. */
-const PLUNGE_RATE = 0.42;
-const PLUNGE_MAX = 78 * DEG2RAD;
-/** Walls knock: share of the impact speed that throws the skier off again, and the hardest knock in m/s. */
-const KNOCK = 0.3;
-const KNOCK_MAX = 7;
+const CREST_HOLD = 2.2;
+/**
+ * Someone falling down a face scrapes and knocks along it instead of sailing out over the valley. The path bends
+ * towards the wall this fast (rad/s, gentle ground and steep face), until it runs into it at a shallow angle.
+ */
+const HUG_GENTLE = 0.4;
+const HUG_STEEP = 1.9;
+const HUG_ANGLE = 0.15;
+const HUG_MAX = 80 * DEG2RAD;
+/** Walls knock: share of the impact speed that pushes the skier off again, and the hardest knock in m/s. */
+const KNOCK = 0.08;
+const KNOCK_MAX = 1.4;
 /** Fastest spin carried into the air, rad/s, and how quickly it dies down. */
 const SPIN_MAX = 1.5;
-const SPIN_DECAY = 0.75;
+const SPIN_DECAY = 1.1;
+/** What little the arms and hips can do up there: turning, rad/s, and drifting sideways, m/s². */
+const AIR_TURN = 0.55;
+const AIR_DRIFT = 4;
+const AIR_LEAN = 0.35;
 const MAX_EDGE = 58 * DEG2RAD;
 
 /** Poling and skating: strong from a standstill, limited by leg power, useless above a run. */
@@ -64,8 +65,12 @@ export class SkiPhysics {
   private stalled = 0;
   /** 1 right after landing a fall, fading to 0. */
   private carry = 0;
-  /** Turning speed of the skis on the snow; once airborne nothing but this turns the skier. */
+  /** Turning speed of the skis on the snow, which carries on in the air. */
   private spin = 0;
+  /** Seconds since the player last looked around. */
+  private lookIdle = 0;
+  /** Seconds until the wall may knock again. */
+  private knockPause = 0;
 
   constructor(
     private readonly skier: SkierState,
@@ -86,12 +91,20 @@ export class SkiPhysics {
 
   private updateHead(dt: number): void {
     const { skier: s, input, settings } = this;
-    const sens = 0.0022 * settings.lookSens;
+    // Falling, there is little time to look around, so the head turns faster.
+    const sens = 0.0022 * settings.lookSens * (s.grounded ? 1 : lerp(1, 1.7, smoothstep(0.1, 0.5, s.airTime)));
+    this.lookIdle = input.lookHeld ? 0 : this.lookIdle + dt;
     if (input.lookDeltaX !== 0 || input.lookDeltaY !== 0) {
       s.headYaw = clamp(s.headYaw - input.lookDeltaX * sens, -2.15, 2.15);
       s.headPitch = clamp(s.headPitch + input.lookDeltaY * sens * (settings.invertY ? 1 : -1), -1.15, 1.05);
       input.lookDeltaX = 0;
       input.lookDeltaY = 0;
+      this.lookIdle = 0;
+    } else if (this.lookIdle > (s.grounded ? 1.6 : 0.8) && s.speedKmh > 18) {
+      // Let go, and the eyes return to where the skier is going.
+      const back = dt * (s.grounded ? 1.6 : 2.8);
+      s.headYaw = approach(s.headYaw, 0, back);
+      s.headPitch = approach(s.headPitch, 0, back);
     }
     if (input.centerHeadRequested) {
       s.headYaw = approach(s.headYaw, 0, dt * 14);
@@ -132,7 +145,7 @@ export class SkiPhysics {
     s.groundNormal.lerp(this.normal, Math.min(1, dt * 14)).normalize();
     s.slopeDeg = t.slopeDeg;
 
-    s.edgeAngle = approach(s.edgeAngle, (s.grounded ? steer : 0) * MAX_EDGE * (1 - brake * 0.25), dt * (this.settings.smoothCarve ? 5.2 : 10.5));
+    s.edgeAngle = approach(s.edgeAngle, (s.grounded ? steer : steer * AIR_LEAN) * MAX_EDGE * (1 - brake * 0.25), dt * (this.settings.smoothCarve ? 5.2 : 10.5));
     s.floatAmt = approach(s.floatAmt, input.float, dt * 9);
     s.brakeAmt = approach(s.brakeAmt, brake, dt * 10);
     s.poleCooldown = Math.max(0, s.poleCooldown - dt);
@@ -154,7 +167,7 @@ export class SkiPhysics {
       this.glide(dt, steer, t.slopeDeg);
       this.spin = approach(this.spin, clamp(wrapAngle(s.skiYaw - yaw) / dt, -SPIN_MAX, SPIN_MAX), dt * 9);
     } else {
-      this.fly(dt);
+      this.fly(dt, steer);
     }
 
     this.integrate(dt);
@@ -177,9 +190,8 @@ export class SkiPhysics {
     const surf = SURFACE_PHYSICS[s.surface];
 
     // Gravity along the slope.
-    const pull = this.pull();
-    s.vel.y -= pull * dt;
-    s.vel.addScaledVector(normal, pull * normal.y * dt);
+    s.vel.y -= G * dt;
+    s.vel.addScaledVector(normal, G * normal.y * dt);
 
     let vFwd = s.vel.dot(fwd);
     let vLat = s.vel.dot(right);
@@ -297,13 +309,6 @@ export class SkiPhysics {
     this.updateAxes();
   }
 
-  /** Gravity as the game applies it: heavier than real, most of all when falling. Slow climbing stays possible. */
-  private pull(): number {
-    const { grounded, vel } = this.skier;
-    if (grounded) return G * (vel.y < 0 ? lerp(1, DOWNHILL_PULL, smoothstep(0, 0.8, -vel.y)) : lerp(1, CLIMB_PULL, smoothstep(1.5, 5, vel.y)));
-    return G * lerp(RISE_PULL, FALL_PULL, smoothstep(0, 3, -vel.y));
-  }
-
   /** Deceleration from air resistance at a given speed, m/s². */
   private airDrag(speed: number): number {
     const s = this.skier;
@@ -311,33 +316,48 @@ export class SkiPhysics {
     // Whoever has just landed a fall is folded up small, and stays so while the speed carries on.
     const small = Math.max(s.tuck, 0.85 * this.carry * (1 - s.brakeAmt));
     const cda = lerp(0.62, 0.25, small) + s.floatAmt * 0.08 + s.brakeAmt * 0.22;
-    return 0.5 * (density / 78) * cda * speed * speed * (1 + (speed / AIR_WALL) ** 2);
+    return 0.5 * (density / 78) * cda * speed * speed;
   }
 
-  private fly(dt: number): void {
+  private fly(dt: number, steer: number): void {
     const s = this.skier;
     s.surface = 'air';
     s.stance = 'GLIDE';
     s.carveIntensity = approach(s.carveIntensity, 0, dt * 8);
     s.skidIntensity = approach(s.skidIntensity, 0, dt * 8);
     s.airTime += dt;
-    s.vel.y -= this.pull() * dt;
+    s.vel.y -= G * dt;
     // The air slows a fall as well: without it a cliff drop never stops accelerating.
     const v = s.vel.length();
     if (v > 0.1) s.vel.multiplyScalar(Math.max(0, 1 - (this.airDrag(v) * dt) / v));
-    // Nothing to push against up here: the turn begun on the snow carries on and dies away.
-    s.skiYaw += this.spin * dt;
+    // Little to push against up here: the turn begun on the snow carries on and dies away, and steering only nudges.
+    s.skiYaw += (this.spin + steer * AIR_TURN) * dt;
     this.spin *= Math.exp(-SPIN_DECAY * dt);
-    // A long fall drops down the wall instead of sailing out over the valley.
     const flat = Math.hypot(s.vel.x, s.vel.z);
+    if (flat < 1) return;
+    const nudge = (steer * AIR_DRIFT * dt) / flat;
+    const { x, z } = s.vel;
+    s.vel.x += z * nudge;
+    s.vel.z -= x * nudge;
+    this.hugWall(dt, flat);
+  }
+
+  /** Bend a fall towards the face below, without touching its speed. */
+  private hugWall(dt: number, flat: number): void {
+    const { skier: s, field } = this;
     const angle = Math.atan2(-s.vel.y, flat);
-    if (angle > 0 && angle < PLUNGE_MAX && flat > 1) {
-      const bent = Math.min(PLUNGE_MAX, angle + PLUNGE_RATE * smoothstep(0.1, 0.7, s.airTime) * dt);
-      const now = s.vel.length();
-      s.vel.x *= (now * Math.cos(bent)) / flat;
-      s.vel.z *= (now * Math.cos(bent)) / flat;
-      s.vel.y = -now * Math.sin(bent);
-    }
+    if (angle < 0) return; // still rising: a jump keeps its arc
+    const ahead = clamp(flat * 0.4, 8, 40);
+    const here = field.macroHeight(s.pos.x, s.pos.z);
+    const wall = Math.atan2(here - field.macroHeight(s.pos.x + (s.vel.x / flat) * ahead, s.pos.z + (s.vel.z / flat) * ahead), ahead);
+    const target = clamp(wall + HUG_ANGLE + Math.min(0.6, Math.max(0, s.pos.y - here) / 45), 0, HUG_MAX);
+    if (angle >= target) return;
+    const rate = lerp(HUG_GENTLE, HUG_STEEP, smoothstep(14 * DEG2RAD, 36 * DEG2RAD, wall)) * smoothstep(0.04, 0.35, s.airTime);
+    const bent = Math.min(target, angle + rate * dt);
+    const speed = s.vel.length();
+    s.vel.x *= (speed * Math.cos(bent)) / flat;
+    s.vel.z *= (speed * Math.cos(bent)) / flat;
+    s.vel.y = -speed * Math.sin(bent);
   }
 
   /** The hill drops away faster than gravity can pull the skier down (knees absorb a little more). */
@@ -361,8 +381,20 @@ export class SkiPhysics {
     return 0.88 * smoothstep(-0.2, 0.3, -this.skier.vel.y / speed);
   }
 
+  /** Body, ears and eyes notice an impact. */
+  private knocked(airTime: number, impact: number): void {
+    const { skier: s, audio } = this;
+    this.knockPause = 0.16;
+    // Tiny hops off rollers should not kick the camera, and a rattle of short knocks must not shake it to pieces.
+    s.landingThump = airTime < 0.15 ? s.landingThump : Math.max(s.landingThump, clamp(impact / (airTime < 0.8 ? 26 : 12), 0.12, airTime < 0.8 ? 0.5 : 1));
+    audio.landingPulse = s.landingThump;
+    audio.landingImpactMs = impact;
+    this.events.onLand(airTime, impact);
+  }
+
   private integrate(dt: number): void {
-    const { skier: s, field, audio, normal } = this;
+    const { skier: s, field, normal } = this;
+    this.knockPause -= dt;
     const horizSpeed = Math.hypot(s.vel.x, s.vel.z);
     s.pos.addScaledVector(s.vel, dt);
 
@@ -396,6 +428,9 @@ export class SkiPhysics {
         const after = s.vel.length();
         if (after > before * SMOOTH_BEND_COS) s.vel.multiplyScalar(before / after);
         else if (after > 1) s.vel.multiplyScalar(lerp(1, before / after, this.carry * this.keptOnImpact(after)));
+        // Sliding down a face, every ledge hits.
+        const hit = Math.sqrt(Math.max(0, before * before - after * after));
+        if (hit > 3 && t.slopeDeg > 38 && this.knockPause <= 0) this.knocked(0.2, hit);
       }
     } else if (s.pos.y <= t.y && s.vel.dot(normal) <= 0) {
       // Judged against the slope, not the horizon: flying into a rising hill is a landing too.
@@ -409,9 +444,9 @@ export class SkiPhysics {
         if (after > 1) s.vel.multiplyScalar(lerp(1, before / after, this.keptOnImpact(after)));
       }
       this.carry = Math.max(this.carry, smoothstep(0.2, 0.8, airTime));
-      // On a wall one does not simply land: it knocks the skier off again, a little weaker every time.
+      // On a wall one does not simply land: it knocks the skier off again, but never far.
       const knock = Math.min(KNOCK_MAX, impact * KNOCK) * smoothstep(38, 52, t.slopeDeg);
-      if (knock > 1.6) {
+      if (knock > 0.5) {
         s.vel.addScaledVector(normal, knock);
         s.airTime = 0.02;
       } else {
@@ -419,11 +454,7 @@ export class SkiPhysics {
         s.airTime = 0;
       }
       s.surface = t.surface;
-      // Tiny hops off rollers should not kick the camera.
-      s.landingThump = airTime < 0.15 ? 0 : clamp(impact / 12, 0.15, 1);
-      audio.landingPulse = s.landingThump;
-      audio.landingImpactMs = impact;
-      this.events.onLand(airTime, impact);
+      this.knocked(airTime, impact);
     } else if (s.pos.y < t.y) {
       s.pos.y = t.y; // skimming a roller while still moving away from it
     }

@@ -35,6 +35,8 @@ export function createSkierState() {
     vFwd: 0,
     vLat: 0,
     landingThump: 0,
+    /** Where the eyes point by themselves: along the way the skier is moving. `headYaw` is added by the player. */
+    viewYaw: 0,
     headYaw: 0,
     headPitch: 0,
     camModeIndex: 0,

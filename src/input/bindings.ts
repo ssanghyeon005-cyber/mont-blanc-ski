@@ -148,6 +148,7 @@ function bindTouch(input: InputState, skier: SkierState, game: GameActions): voi
       active.set(t.identifier, { role, startX: t.clientX, startY: t.clientY, lastX: t.clientX, lastY: t.clientY });
       if (role === 'move') moveStick({ x: t.clientX, y: t.clientY });
       if (role === 'look') {
+        input.lookHeld = true;
         const now = performance.now();
         if (now - lastRightTap < 280) centerHead(input);
         lastRightTap = now;
@@ -186,6 +187,7 @@ function bindTouch(input: InputState, skier: SkierState, game: GameActions): voi
       }
       active.delete(t.identifier);
     }
+    input.lookHeld = [...active.values()].some((rec) => rec.role === 'look');
   };
   dom.canvas.addEventListener('touchend', end, opts);
   dom.canvas.addEventListener('touchcancel', end, opts);

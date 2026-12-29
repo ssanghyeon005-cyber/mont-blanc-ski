@@ -1,6 +1,6 @@
 import { Euler, Matrix4, Vector3, type PerspectiveCamera, type Vector4 } from 'three';
 import { CAM_MODES } from '../config';
-import { approach, clamp, lerp, smoothstep } from '../core/math';
+import { approach, clamp, lerp, smoothstep, wrapAngle } from '../core/math';
 import { SKI_STANCE, brakeTwist } from '../snow/snowFx';
 import type { TerrainField } from '../terrain/terrainField';
 import type { SkierRig } from './equipment';
@@ -40,6 +40,7 @@ export class CameraRig {
   ) {}
 
   reset(): void {
+    this.skier.viewYaw = this.skier.skiYaw;
     this.blur = 0;
     this.legs = 0;
     this.lastBump = null;
@@ -114,9 +115,17 @@ export class CameraRig {
     fwd.set(fx, 0, fz);
     fwd.addScaledVector(this.up, -fwd.dot(this.up)).normalize();
 
-    const dive = lerp(-0.16, clamp(heading * 0.74, -0.98, 0.1), falling);
-    const pitch = s.grounded ? clamp(Math.asin(clamp(fwd.y, -0.75, 0.5)) * 0.72 - 0.06, -0.56, 0.26) : dive;
-    this.slopePitch = approach(this.slopePitch, pitch, dt * (s.grounded ? lerp(5, 1.8, this.flight) : 2.6));
+    // The eyes follow the way the skier moves: down in a fall, up on a climb or a jump, sideways in a drift.
+    const flat = Math.hypot(s.vel.x, s.vel.z);
+    const moving = smoothstep(2, 7, speed);
+    const path = lerp(Math.asin(clamp(fwd.y, -0.95, 0.95)), heading, moving);
+    const pitch = s.grounded ? clamp(path * 0.8 - 0.06, -0.92, 0.42) : clamp(path * 0.86 - 0.04, -1.15, 0.6);
+    this.slopePitch = approach(this.slopePitch, pitch, dt * (s.grounded ? lerp(5, 3, this.flight) : 4));
+    let drift = flat > 0.5 ? wrapAngle(Math.atan2(-s.vel.x, -s.vel.z) - s.skiYaw) : 0;
+    if (s.grounded && Math.abs(drift) > 1.9) drift = 0; // sliding backwards
+    const aim = s.skiYaw + clamp(drift * smoothstep(2, 9, flat) * (s.grounded ? 0.65 : 0.8) + s.edgeAngle * 0.16 * speedNorm, -1.6, 1.6);
+    const turn = wrapAngle(aim - s.viewYaw) * Math.min(1, dt * lerp(12, 4.5, this.flight));
+    s.viewYaw += clamp(turn, -2.6 * dt, 2.6 * dt); // never faster than a head turns
     this.roll = approach(this.roll, s.edgeAngle * cam.rollScale * (0.45 + 0.55 * speedNorm), dt * 8.5);
 
     const lean = this.roll * 0.55 - shakeX;
@@ -126,7 +135,7 @@ export class CameraRig {
       s.pos.z + fz * cam.fwdOff - fx * lean,
     );
     const totalPitch = clamp(this.slopePitch + s.headPitch + s.floatAmt * 0.05 + shakePitch, -1.32, 1.15);
-    camera.quaternion.setFromEuler(this.euler.set(totalPitch, s.skiYaw + s.headYaw, this.roll + shakeRoll, 'YXZ'));
+    camera.quaternion.setFromEuler(this.euler.set(totalPitch, s.viewYaw + s.headYaw, this.roll + shakeRoll, 'YXZ'));
 
     const blur = Math.pow(clamp((s.speedKmh - 45) / 85, 0, 1), 1.35) * (0.5 + s.tuck * 0.2 + plunge * 0.4) + s.landingThump * 0.15;
     this.blur = approach(this.blur, clamp(blur, 0, 1), dt * 7);
@@ -150,7 +159,7 @@ export class CameraRig {
     }
 
     // There is no torso, so over the shoulder the sleeves would end in mid-air.
-    rig.poleGroup.visible = Math.abs(s.headYaw) < 1.25;
+    rig.poleGroup.visible = Math.abs(wrapAngle(s.viewYaw + s.headYaw - s.skiYaw)) < 1.25;
     rig.poleGroup.rotation.set(0, s.skiYaw, this.roll * 0.5);
     const pushL = s.poleAnim * (s.poleSide <= 0 ? 1 : 0.7);
     const pushR = s.poleAnim * (s.poleSide >= 0 ? 1 : 0.7);

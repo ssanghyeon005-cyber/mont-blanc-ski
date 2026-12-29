@@ -26,7 +26,7 @@ export class Hud {
       ...DROP_ZONES.flatMap((zone, i) => {
         const btn = document.createElement('button');
         btn.className = 'drop-btn';
-        const info = zone.plunge ? `▼${zone.plunge}m` : `${Math.round(elevation(i))}m`;
+        const info = zone.plunge ? `40s ▼${zone.plunge}m` : `${Math.round(elevation(i))}m`;
         btn.classList.toggle('plunge', !!zone.plunge);
         btn.innerHTML = `<span class="k">${(i + 1) % 10}</span><span>${zone.name.split(' — ')[0]}</span><span class="alt">${info}</span>`;
         btn.addEventListener('click', (e) => {
@@ -102,7 +102,7 @@ export class Hud {
     // Buttons step back while moving, so the mountain fills the view.
     dom.hud.classList.toggle('riding', s.started && s.speedKmh > 12);
 
-    const viewYaw = s.skiYaw + s.headYaw;
+    const viewYaw = s.viewYaw + s.headYaw;
     const halfSpan = cameraFov * 0.65 * DEG2RAD;
     const shown: number[] = [];
     for (const { el, at } of this.pins) {
