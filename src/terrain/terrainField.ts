@@ -2,6 +2,7 @@ import { BLEND_START, INNER_SPAN } from '../config';
 import { fromHalf } from '../core/half';
 import { RAD2DEG, clamp } from '../core/math';
 import type { DetailName, DetailTile } from './detailBake';
+import type { DemMosaic } from './demLoader';
 import { DETAIL_LAYERS, LAYER_IDS, layerWeights, rockRelief } from './detailLayers';
 import { bsplineWeights, outerWeight, type BakedGrid } from './heightBake';
 import { classifySurface, type SnowSurface, type SurfaceMasks } from './surface';
@@ -31,6 +32,8 @@ export class TerrainField {
     readonly outer: BakedGrid,
     readonly tiles: Record<DetailName, DetailTile>,
     readonly usingDem: boolean,
+    /** Elevation of the distant ranges, if it could be loaded. */
+    readonly far: DemMosaic | null = null,
   ) {
     this.layers = LAYER_IDS.map((id) => {
       const l = DETAIL_LAYERS[id];
@@ -155,10 +158,29 @@ export class TerrainField {
     let vis = 1;
     for (let t = 6; t < 9000 && vis > 0; t *= 1.13) {
       const h = y + sun.y * t;
-      if (h > 4900) break;
+      if (h > 8950) break;
       vis = Math.min(vis, 0.5 + (h - this.macroHeight(x + sun.x * t, z + sun.z * t)) / (t * 0.028));
     }
     return clamp(vis, 0, 1);
+  }
+
+  /** Highest point within 260 m. */
+  summitNear(x: number, z: number): { x: number; z: number } {
+    let best = { x, z };
+    let top = -Infinity;
+    for (let step = 20, reach = 260; step > 1; reach = step * 2, step /= 4) {
+      const c = best;
+      for (let dz = -reach; dz <= reach; dz += step) {
+        for (let dx = -reach; dx <= reach; dx += step) {
+          const h = this.macroHeight(c.x + dx, c.z + dz);
+          if (h > top) {
+            top = h;
+            best = { x: c.x + dx, z: c.z + dz };
+          }
+        }
+      }
+    }
+    return best;
   }
 
   /** Slope over ~20 m, ignoring small relief. */

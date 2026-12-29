@@ -10,7 +10,7 @@ const IDS = [
   'settingsPanel', 'controlsHint', 'lockHint', 'fpsVal', 'fpsChip', 'qualGroup', 'setQualLabel', 'setQualDetail', 'setVolVal', 'setSensVal',
   'setInvertY', 'setMotionBlur', 'setSmoothCarve', 'setAvalanches', 'setGamepadStatus', 'btnAvyToggle', 'speedVal', 'altVal', 'slopeVal',
   'edgeVal', 'dropVal', 'surfaceChip', 'stanceChip', 'switchChip', 'popBar', 'popFill', 'airBadge', 'trickToast', 'btnTouchPole',
-  'btnTouchSwitch', 'btnTouchPop', 'btnTouchCenter', 'btnStartGyro', 'startGyroNote', 'setGyro', 'setGyroRow', 'setTiltRow', 'setTiltVal', 'demAttr',
+  'btnTouchSwitch', 'btnTouchPop', 'btnTouchCenter', 'btnStartGyro', 'startGyroNote', 'btnStartStick', 'ctlPick', 'setCtlRow', 'setCtlGroup', 'stick', 'stickKnob', 'setTiltRow', 'setTiltVal', 'demAttr',
 ] as const;
 
 export const dom = {

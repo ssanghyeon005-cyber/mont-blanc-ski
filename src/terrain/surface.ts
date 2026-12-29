@@ -21,10 +21,12 @@ export function surfaceMasks(x: number, z: number, y: number, slopeDeg: number, 
     1,
   );
   const exposed = clamp(curv * 9, -0.5, 0.5);
-  const rock = smoothstep(43, 49, slopeDeg + exposed * 7 + (wind - 0.5) * 6 + smoothstep(0.03, 0.12, curv) * smoothstep(24, 36, slopeDeg) * 10); // arêtes are blown bare
+  // The very top is a cap of hard snow.
+  const cap = 1 - smoothstep(8670, 8760, y);
+  const rock = cap * smoothstep(43, 49, slopeDeg + exposed * 7 + (wind - 0.5) * 6 + smoothstep(0.03, 0.12, curv) * smoothstep(24, 36, slopeDeg) * 10); // arêtes are blown bare
   const ice =
-    smoothstep(32.5, 38, slopeDeg + (wind - 0.5) * 13 + exposed * 5 + smoothstep(2920, 3400, y) * 1.5) * (1 - rock);
-  const lowAltitude = (1 - smoothstep(2640, 2860, y)) * smoothstep(9.5, 14, slopeDeg);
+    smoothstep(32.5, 38, slopeDeg + (wind - 0.5) * 13 + exposed * 5 + smoothstep(7000, 7800, y) * 1.5) * (1 - rock);
+  const lowAltitude = (1 - smoothstep(5300, 5550, y)) * smoothstep(9.5, 14, slopeDeg);
   const windScoured = smoothstep(17, 25, slopeDeg + exposed * 8) * smoothstep(0.36, 0.52, wind + exposed * 0.25);
   const crust = clamp(Math.max(lowAltitude, windScoured), 0, 1) * (1 - ice) * (1 - rock);
   return { crust, ice, rock, wind };

@@ -31,7 +31,7 @@ export const BODY_CAPSULES = 12;
 /** Format a number as a GLSL float literal. */
 const f = (n: number): string => (Number.isInteger(n) ? n.toFixed(1) : String(n));
 
-const CONSTANTS = `
+export const CONSTANTS = `
 #define INNER_SPAN ${f(INNER_SPAN)}
 #define OUTER_SPAN ${f(OUTER_SPAN)}
 #define BLEND_START ${f(BLEND_START)}
@@ -181,7 +181,9 @@ export class TerrainRenderer {
   readonly bodyA = Array.from({ length: BODY_CAPSULES }, () => new Vector4());
   readonly bodyB = Array.from({ length: BODY_CAPSULES }, () => new Vector3());
 
-  private readonly uniforms: Record<string, IUniform>;
+  /** Shadows of the mountains on the sea of clouds. */
+  private readonly cloudShadow = new WebGLRenderTarget(512, 512, { depthBuffer: false, minFilter: LinearFilter, magFilter: LinearFilter });
+  readonly uniforms: Record<string, IUniform>;
   private readonly bounds: BoundsPyramid;
   private readonly instanceAttr: InstancedBufferAttribute;
   private readonly geometry = new InstancedBufferGeometry();
@@ -234,6 +236,7 @@ export class TerrainRenderer {
       uTrackFar: { value: tracks.far.texture },
       uTrackNearRect: { value: tracks.nearRect },
       uTrackFarRect: { value: tracks.farRect },
+      uCloudShadow: { value: this.cloudShadow.texture },
       uLodCenter: { value: new Vector2() },
       uMicroSteps: { value: 0 },
       uGlints: { value: 0 },
@@ -299,15 +302,17 @@ export class TerrainRenderer {
     const scene = new Scene();
     const camera = new OrthographicCamera(-1, 1, 1, -1, 0, 1);
     const quad = new PlaneGeometry(2, 2);
-    for (const { target, span } of this.shadowTargets) {
+    const targets = [...this.shadowTargets.map((t) => ({ ...t, clouds: false })), { target: this.cloudShadow, span: OUTER_SPAN, clouds: true }];
+    for (const { target, span, clouds } of targets) {
       const material = new ShaderMaterial({
         uniforms: {
           uSunDir: this.uniforms.uSunDir,
           uInnerHeight: this.uniforms.uInnerHeight,
           uOuterHeight: this.uniforms.uOuterHeight,
           uSpan: { value: span },
+          uValleyCloudAlt: this.uniforms.uValleyCloudAlt,
         },
-        defines: { SHADOW_SIZE: target.width },
+        defines: { SHADOW_SIZE: target.width, ...(clouds ? { ON_CLOUDS: 1 } : {}) },
         depthTest: false,
         depthWrite: false,
         vertexShader: 'out vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }',

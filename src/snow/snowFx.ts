@@ -148,6 +148,15 @@ export class SnowFx {
       });
     }
 
+    // Dry wind-blown powder never settles around the skis: a low cloud hugs the boots and trails behind.
+    if (surf.sink > 0) {
+      const back = Math.random() * 1.3 - 0.5;
+      spray.emit(
+        px - fx * back, y, pz - fz * back, [vel.x * 0.72, vel.y * 0.72, vel.z * 0.72], [0, 0.35 + run * 0.5, 0], often(run * budget * 1.1),
+        { color, sizeMin: 0.12, sizeMax: 0.34, lifeMin: 0.5, lifeMax: 1.2, alpha: 0.2, spread: 0.32, jitter: 0.7 },
+      );
+    }
+
     // Sheets peeled off the edges while carving or skidding.
     const burst = Math.min(1.6, s.carveIntensity * 0.95 + s.skidIntensity * 1.4 + s.brakeAmt * run);
     if (burst < 0.12) return;

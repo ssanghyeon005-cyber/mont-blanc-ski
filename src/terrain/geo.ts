@@ -1,7 +1,7 @@
 import { DEM_CENTER } from '../config';
 
-const METERS_PER_DEG_LAT = 111132.92;
-const METERS_PER_DEG_LON = 111319.49 * Math.cos((DEM_CENTER.lat * Math.PI) / 180);
+export const METERS_PER_DEG_LAT = 111132.92;
+export const METERS_PER_DEG_LON = 111319.49 * Math.cos((DEM_CENTER.lat * Math.PI) / 180);
 
 /** World axes: +X = east, -Z = north, +Y = up; origin at DEM_CENTER. Units are metres. */
 export function latLonToWorld(lat: number, lon: number): { x: number; z: number } {

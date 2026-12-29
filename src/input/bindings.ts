@@ -4,7 +4,7 @@ import { clamp } from '../core/math';
 import { isQualityId, type QualityId } from '../render/quality';
 import type { SkierState } from '../skier/state';
 import { dom, showToast } from '../ui/dom';
-import { defaultSettings, type Settings } from '../ui/settings';
+import { defaultSettings, saveControl, savedControl, type ControlMode, type Settings } from '../ui/settings';
 import { Gyro, type GyroResult } from './gyro';
 import type { InputState } from './input';
 
@@ -25,7 +25,7 @@ export function bindControls(input: InputState, skier: SkierState, settings: Set
   bindTouch(input, skier, game);
   bindHudButtons(skier, settings, game);
   bindSettings(input, settings, game);
-  bindGyro(input, game);
+  bindControlMode(input, game);
   bindGamepadStatus();
   window.addEventListener('resize', () => game.resize());
 }
@@ -87,10 +87,12 @@ function bindMouse(input: InputState, skier: SkierState, game: GameActions): voi
       requestLookLock();
     }
   });
-  dom.startOverlay.addEventListener('click', () => {
-    game.start();
-    requestLookLock();
-  });
+  if (!IS_MOBILE) {
+    dom.startOverlay.addEventListener('click', () => {
+      game.start();
+      requestLookLock();
+    });
+  }
   document.addEventListener('pointerlockchange', () => {
     input.pointerLocked = document.pointerLockElement === dom.canvas;
     dom.lockHint.classList.toggle('locked', input.pointerLocked);
@@ -114,6 +116,23 @@ function bindMouse(input: InputState, skier: SkierState, game: GameActions): voi
   });
 }
 
+/** Travel of the on-screen stick, in CSS pixels. */
+const STICK_REACH = 54;
+
+/** The stick waits in its corner, but takes hold wherever the thumb lands on the left half. */
+function moveStick(center: { x: number; y: number } | null, dx = 0, dy = 0): void {
+  const { stick, stickKnob } = dom;
+  stick.classList.toggle('held', center !== null);
+  if (center) {
+    stick.style.left = `${center.x}px`;
+    stick.style.top = `${center.y}px`;
+  } else {
+    stick.style.left = stick.style.top = '';
+  }
+  const far = Math.max(1, Math.hypot(dx, dy) / STICK_REACH);
+  stickKnob.style.transform = `translate(${dx / far}px, ${dy / far}px)`;
+}
+
 function bindTouch(input: InputState, skier: SkierState, game: GameActions): void {
   interface TouchRecord { role: 'move' | 'look'; startX: number; startY: number; lastX: number; lastY: number }
   const active = new Map<number, TouchRecord>();
@@ -124,8 +143,10 @@ function bindTouch(input: InputState, skier: SkierState, game: GameActions): voi
     if (!skier.started) return;
     e.preventDefault();
     for (const t of e.changedTouches) {
-      const role = t.clientX < window.innerWidth * 0.5 ? 'move' : 'look';
+      // Leaning steers in gyro mode, so the whole screen looks around.
+      const role = !input.tilt.enabled && t.clientX < window.innerWidth * 0.5 ? 'move' : 'look';
       active.set(t.identifier, { role, startX: t.clientX, startY: t.clientY, lastX: t.clientX, lastY: t.clientY });
+      if (role === 'move') moveStick({ x: t.clientX, y: t.clientY });
       if (role === 'look') {
         const now = performance.now();
         if (now - lastRightTap < 280) centerHead(input);
@@ -143,10 +164,11 @@ function bindTouch(input: InputState, skier: SkierState, game: GameActions): voi
       if (rec.role === 'move') {
         const dx = t.clientX - rec.startX;
         const dy = t.clientY - rec.startY;
-        input.touchSteer = Math.abs(dx) < 8 ? 0 : clamp(-(dx - Math.sign(dx) * 8) / 72, -1, 1);
-        input.touchTuck = clamp((-dy - 22) / 62, 0, 1);
-        input.touchFloat = clamp((dy - 24) / 48, 0, 1);
-        input.touchBrake = clamp((dy - 76) / 52, 0, 1);
+        input.touchSteer = Math.abs(dx) < 6 ? 0 : clamp(-(dx - Math.sign(dx) * 6) / (STICK_REACH - 6), -1, 1);
+        input.touchTuck = clamp((-dy - 14) / (STICK_REACH - 20), 0, 1);
+        input.touchFloat = clamp((dy - 12) / 20, 0, 1);
+        input.touchBrake = clamp((dy - 28) / (STICK_REACH - 32), 0, 1);
+        moveStick({ x: rec.startX, y: rec.startY }, dx, dy);
       } else {
         input.lookDeltaX += (t.clientX - rec.lastX) * 1.65;
         input.lookDeltaY += (t.clientY - rec.lastY) * 1.65;
@@ -158,7 +180,10 @@ function bindTouch(input: InputState, skier: SkierState, game: GameActions): voi
 
   const end = (e: TouchEvent): void => {
     for (const t of e.changedTouches) {
-      if (active.get(t.identifier)?.role === 'move') input.releaseTouchStick();
+      if (active.get(t.identifier)?.role === 'move') {
+        input.releaseTouchStick();
+        moveStick(null);
+      }
       active.delete(t.identifier);
     }
   };
@@ -266,56 +291,90 @@ function bindSettings(input: InputState, settings: Settings, game: GameActions):
 }
 
 const GYRO_NOTES: Record<Exclude<GyroResult, 'on'>, string> = {
-  denied: '동작 센서 접근이 허용되지 않았어요. 권한을 허용한 뒤 다시 눌러 주세요.',
-  unavailable: '여기서는 자이로를 쓸 수 없어요. 폰의 Safari나 Chrome에서 열어 주세요.',
-  'tap-again': '허용됐어요. 한 번 더 누르면 출발합니다.',
+  denied: '동작 센서가 허용되지 않아 자이로를 켤 수 없어요. 조이스틱으로 바로 탈 수 있어요.',
+  unavailable: '이 창에서는 자이로를 쓸 수 없어요. 자이로는 폰의 Safari나 Chrome에서 열면 됩니다.',
+  'tap-again': '허용됐어요. 자이로를 한 번 더 누르면 출발합니다.',
 };
 
-function bindGyro(input: InputState, game: GameActions): void {
+/** Phones steer with the on-screen stick or by leaning; the player picks one, here or later in the settings. */
+function bindControlMode(input: InputState, game: GameActions): void {
+  dom.ctlPick.hidden = dom.setCtlRow.hidden = !IS_MOBILE;
+  if (!IS_MOBILE) return;
   const gyro = new Gyro(input.tilt);
+  let mode: ControlMode = savedControl();
+  let busy = false;
+  const gyroSeg = dom.setCtlGroup.querySelector<HTMLButtonElement>('[data-ctl="gyro"]')!;
   const note = (msg: string): void => {
     dom.startGyroNote.textContent = msg;
     dom.startGyroNote.hidden = msg === '';
   };
   const sync = (): void => {
-    const on = input.tilt.enabled;
-    dom.setGyro.classList.toggle('on', on);
-    dom.setGyro.textContent = on ? 'ON' : 'OFF';
-    dom.setTiltRow.hidden = dom.btnTouchCenter.hidden = !on;
+    const leaning = input.tilt.enabled;
+    dom.setTiltRow.hidden = dom.btnTouchCenter.hidden = !leaning;
+    dom.stick.hidden = leaning;
+    dom.btnStartGyro.classList.toggle('active', mode === 'gyro');
+    dom.btnStartStick.classList.toggle('active', mode === 'stick');
+    for (const b of dom.setCtlGroup.querySelectorAll<HTMLElement>('.seg-btn')) b.classList.toggle('active', (b.dataset.ctl === 'gyro') === leaning);
   };
-  let busy = false;
-  const turnOn = async (): Promise<GyroResult | null> => {
+  /** Call straight from a tap: iOS only shows the motion prompt then. */
+  const choose = async (wanted: ControlMode): Promise<GyroResult | 'stick' | null> => {
     if (busy) return null;
+    if (wanted === 'stick') {
+      gyro.disable();
+      mode = 'stick';
+      saveControl(mode);
+      note('');
+      sync();
+      return 'stick';
+    }
     busy = true;
     const result = await gyro.enable().finally(() => (busy = false));
+    if (result === 'on') {
+      input.releaseTouchStick();
+      moveStick(null);
+      mode = 'gyro';
+      saveControl(mode);
+      note('');
+      showToast('GYRO ON · LEAN TO CARVE');
+    } else {
+      if (result !== 'tap-again') mode = 'stick';
+      note(GYRO_NOTES[result]);
+    }
     sync();
-    note(result === 'on' ? '' : GYRO_NOTES[result]);
-    if (result === 'on') showToast('GYRO ON · LEAN TO CARVE');
     return result;
   };
-
-  dom.setGyroRow.hidden = true;
-  void gyro.probe((available) => {
-    dom.setGyroRow.hidden = dom.btnStartGyro.hidden = !(available && IS_MOBILE);
-    if (!IS_MOBILE) return;
-    if (!available) note(GYRO_NOTES.unavailable);
-    else if (gyro.resumed) note(GYRO_NOTES['tap-again']);
-  });
-
-  dom.btnStartGyro.addEventListener('click', (e) => {
-    e.stopPropagation(); // the overlay behind it starts the run without gyro
-    void turnOn().then((result) => {
-      if (result === 'on') game.start();
+  const startWith = (wanted: ControlMode): void => {
+    void choose(wanted).then((result) => {
+      if (result === 'on' || result === 'stick') game.start();
     });
-  });
-  dom.setGyro.addEventListener('click', () => {
-    if (input.tilt.enabled) {
-      gyro.disable();
-      sync();
-      return;
+  };
+
+  void gyro.probe((available) => {
+    dom.btnStartGyro.toggleAttribute('disabled', !available);
+    gyroSeg.disabled = !available;
+    if (!available) {
+      mode = 'stick';
+      note(GYRO_NOTES.unavailable);
+    } else if (gyro.resumed) {
+      mode = 'gyro';
+      note(GYRO_NOTES['tap-again']);
     }
-    void turnOn().then((result) => {
-      if (result && result !== 'on') showToast(GYRO_NOTES[result], 'sketchy');
+    sync();
+  });
+
+  const pick = (el: HTMLElement, wanted: () => ControlMode): void =>
+    el.addEventListener('click', (e) => {
+      e.stopPropagation();
+      startWith(wanted());
+    });
+  pick(dom.btnStartStick, () => 'stick');
+  pick(dom.btnStartGyro, () => 'gyro');
+  pick(dom.startOverlay, () => mode);
+  dom.setCtlGroup.addEventListener('click', (e) => {
+    const wanted = (e.target as HTMLElement).closest<HTMLElement>('.seg-btn')?.dataset.ctl;
+    if (wanted !== 'stick' && wanted !== 'gyro') return;
+    void choose(wanted).then((result) => {
+      if (result && result !== 'on' && result !== 'stick') showToast(GYRO_NOTES[result], 'sketchy');
     });
   });
   dom.btnTouchCenter.addEventListener('pointerdown', (e) => {
@@ -324,6 +383,7 @@ function bindGyro(input: InputState, game: GameActions): void {
     input.tilt.recenter();
     showToast('GYRO CENTERED');
   });
+  sync();
 }
 
 function bindGamepadStatus(): void {

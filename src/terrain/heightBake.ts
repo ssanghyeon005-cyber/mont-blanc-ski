@@ -1,15 +1,15 @@
 /**
- * Turns the raw ~13 m DEM into the smooth, detailed macro terrain. Pure functions, run in a worker.
+ * Turns the raw ~17 m DEM into the smooth, detailed macro terrain. Pure functions, run in a worker.
  *
  *   DEM -> cubic B-spline resample -> snow rollers / wind drifts / rock buttresses
  *       -> gradient, sky occlusion, curvature, surface masks
  */
-import { BLEND_END, WIND_ANGLE } from '../config';
+import { BLEND_END, PEAKS, WIND_ANGLE } from '../config';
 import { toHalf } from '../core/half';
 import { RAD2DEG, clamp, smoothstep } from '../core/math';
 import { fbm2D, ridgedFbm2D, valueNoise2D } from '../core/noise';
 import type { DemMosaic } from './demLoader';
-import { worldXToTile, worldZToTile } from './geo';
+import { latLonToWorld, worldXToTile, worldZToTile } from './geo';
 import { gullies, gully } from './gullies';
 import { surfaceMasks } from './surface';
 
@@ -33,9 +33,36 @@ export function bsplineWeights(t: number, out: Float64Array): void {
   out[3] = (t * t * t) / 6;
 }
 
+/** Radar speckle on steep ice is as high as a house. A small binomial blur removes it; the source is no sharper anyway. */
+function despeckle({ width, height, elev }: DemMosaic): Float32Array {
+  const pass = (src: Float32Array, step: number, coord: (i: number) => number, last: number): Float32Array =>
+    src.map((h, i) => {
+      const c = coord(i);
+      return c < 2 || c > last - 2 ? h : (src[i - 2 * step] + src[i + 2 * step] + 4 * (src[i - step] + src[i + step]) + 6 * h) / 16;
+    });
+  // Lone spikes on the ridges are radar errors too: nothing may stand clear of everything 50 m around it.
+  const ring = Array.from({ length: 16 }, (_, k) => Math.round(3 * Math.sin((k * Math.PI) / 8)) * width + Math.round(3 * Math.cos((k * Math.PI) / 8)));
+  const calm = elev.slice();
+  for (let y = 3; y < height - 3; y++) {
+    for (let x = 3; x < width - 3; x++) {
+      const i = y * width + x;
+      const limit = elev[i] - 2;
+      let clear = true;
+      let around = -Infinity;
+      for (let k = 0; clear && k < 16; k++) {
+        around = Math.max(around, elev[i + ring[k]]);
+        clear = around < limit;
+      }
+      if (clear) calm[i] = around + 2;
+    }
+  }
+  return pass(pass(calm, 1, (i) => i % width, width - 1), width, (i) => Math.floor(i / width), height - 1);
+}
+
 /** Mercator tiles are axis-aligned with the world, so the resample is separable (two cheap 1D passes). */
 function resampleDem(dem: DemMosaic, size: number, span: number): Float32Array {
-  const { width, height, elev, block } = dem;
+  const { width, height, block } = dem;
+  const elev = despeckle(dem);
   const w = new Float64Array(4);
   const cols = new Int32Array(size * 4);
   const colW = new Float32Array(size * 4);
@@ -94,12 +121,12 @@ export function proceduralHeight(x: number, z: number): number {
   const massifs =
     (bump(-1550, -1950, 680) * 1380 + bump(1680, -1980, 740) * 1320 + bump(-1180, -420, 440) * 760 + bump(1220, -680, 480) * 820) *
     (0.58 + 0.55 * ridgeMajor);
-  return 2050 + macroDescent + flankRise + ridges + massifs + (softSnow - 0.5) * 165 * (1 - flankMask * 0.45);
+  return 6250 + macroDescent + flankRise + ridges + massifs + (softSnow - 0.5) * 165 * (1 - flankMask * 0.45);
 }
 
 const slopeDegOf = (gx: number, gz: number): number => Math.atan(Math.hypot(gx, gz)) * RAD2DEG;
 
-/** Adds the 10-150 m features a 13 m DEM cannot resolve. `strength` fades them for the coarse backdrop. */
+/** Adds the 10-150 m features a 17 m DEM cannot resolve. `strength` fades them for the coarse backdrop. */
 function addMidScaleRelief(h: Float32Array, size: number, span: number, strength: number): Float32Array {
   const out = new Float32Array(h.length);
   const cell = span / size;
@@ -238,6 +265,34 @@ function carveGullies(h: Float32Array, size: number, span: number): Float32Array
   return out;
 }
 
+/** Raise the known summits to their surveyed altitude; radar tiles and smoothing leave them 50-150 m short. */
+function restoreSummits(h: Float32Array, size: number, span: number): void {
+  const cell = span / size;
+  for (const peak of PEAKS) {
+    const p = latLonToWorld(peak.lat, peak.lon);
+    const ci = Math.round((p.x / span + 0.5) * size - 0.5);
+    const cj = Math.round((p.z / span + 0.5) * size - 0.5);
+    const reach = Math.ceil(600 / cell);
+    if (ci < reach || cj < reach || ci >= size - reach || cj >= size - reach) continue;
+    // The tiles put a summit up to 200 m off.
+    const search = Math.ceil(200 / cell);
+    let top = cj * size + ci;
+    for (let j = cj - search; j <= cj + search; j++) {
+      for (let i = ci - search; i <= ci + search; i++) if (h[j * size + i] > h[top]) top = j * size + i;
+    }
+    const ti = top % size;
+    const tj = Math.floor(top / size);
+    const missing = peak.alt - h[top];
+    for (let j = tj - reach; j <= tj + reach; j++) {
+      for (let i = ti - reach; i <= ti + reach; i++) {
+        if (i < 0 || j < 0 || i >= size || j >= size) continue;
+        const d = Math.hypot(i - ti, j - tj) * cell;
+        h[j * size + i] += missing * Math.exp(-((d / 260) ** 2)) * (1 - smoothstep(450, 600, d));
+      }
+    }
+  }
+}
+
 /** Average horizon height in 8 directions, evaluated on a half-resolution grid. */
 function bakeSkyVisibility(h: Float32Array, size: number, span: number): (i: number, j: number) => number {
   const step = 2;
@@ -292,6 +347,7 @@ export function bakeGrid(dem: DemMosaic | null, size: number, span: number, stre
   }
   const relief = addMidScaleRelief(sharpenRidges(base, size, span), size, span, strength);
   const heights = strength > 0 ? carveGullies(relief, size, span) : relief;
+  if (dem) restoreSummits(heights, size, span);
   const visibility = bakeSkyVisibility(heights, size, span);
 
   const cell = span / size;

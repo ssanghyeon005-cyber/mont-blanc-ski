@@ -47,7 +47,7 @@ const soft: HeightFn = (u, v) => {
 };
 
 /**
- * Scoops eroded by the wind, as on the exposed parts of the Vallée Blanche: a sharp curved lip
+ * Scoops eroded by the wind, as on exposed high ridges: a sharp curved lip
  * upwind, a hollow behind it, and a floor that rises smoothly back to the surface downwind.
  */
 const scoops = (u: number, v: number, fu: number, fv: number, seed: number): number => {

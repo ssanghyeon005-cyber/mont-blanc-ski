@@ -6,7 +6,7 @@ import type { Settings } from '../ui/settings';
 /** Everything a sound engine needs, refreshed every frame and exposed as window.skiAudioTelemetry. */
 export function createAudioTelemetry() {
   return {
-    speedMs: 0, speedKmh: 0, speedNorm: 0, altitudeM: 3540,
+    speedMs: 0, speedKmh: 0, speedNorm: 0, altitudeM: 8849,
     stormFactor: 0, windIntensity: 0, windFreqHz: 220, windGust: 0,
     surface: 'powder' as SurfaceId, grounded: true, airTime: 0,
     carveIntensity: 0, skidIntensity: 0, chatterIntensity: 0,

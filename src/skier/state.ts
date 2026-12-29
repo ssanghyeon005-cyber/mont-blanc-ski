@@ -23,7 +23,7 @@ export function createSkierState() {
     poleSide: 1,
     isSwitch: false,
     switchSpin: 0,
-    startAlt: 3540,
+    startAlt: 8849,
     speedKmh: 0,
     slopeDeg: 22,
     fallRelDeg: 0,

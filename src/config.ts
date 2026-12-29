@@ -9,12 +9,15 @@ export interface TileBlock {
   yMax: number;
 }
 
-export const DEM_CENTER = { lat: 45.8742, lon: 6.9214 } as const;
+export const DEM_CENTER = { lat: 27.984, lon: 86.909 } as const;
 
-/** Playable massif: z13, ~13 m/px. Higher zooms are only upsampled copies of this data here. */
-export const INNER_TILES: TileBlock = { z: 13, xMin: 4252, xMax: 4254, yMin: 2917, yMax: 2919 };
-/** Surrounding Alps used as a backdrop: z11, ~53 m/px. */
-export const OUTER_TILES: TileBlock = { z: 11, xMin: 1062, xMax: 1064, yMin: 728, yMax: 730 };
+/** Playable massif: z13, ~17 m/px. Higher zooms are only upsampled copies of this data here. */
+export const INNER_TILES: TileBlock = { z: 13, xMin: 6072, xMax: 6074, yMin: 3431, yMax: 3433 };
+/** Surrounding Himalaya used as a backdrop: z11, ~67 m/px. */
+export const OUTER_TILES: TileBlock = { z: 11, xMin: 1517, xMax: 1519, yMin: 857, yMax: 859 };
+
+/** The ranges out to the horizon, from Shishapangma to Kangchenjunga: z9, ~270 m/px. */
+export const FAR_TILES: TileBlock = { z: 9, xMin: 378, xMax: 381, yMin: 213, yMax: 215 };
 
 /** Side length in metres of the detailed (playable) height grid. */
 export const INNER_SPAN = 9400;
@@ -37,36 +40,42 @@ export interface Place {
   procZ: number;
 }
 export interface Peak extends Place {
-  altLabel: string;
+  /** Surveyed altitude in metres. Elevation tiles cut sharp summits short, so the terrain is raised to it. */
+  alt: number;
 }
 export interface DropZone extends Place {
   id: string;
   /** Cliffs and steep faces: metres of height that go by, shown in the menu instead of the altitude. */
   plunge?: number;
+  /** Start on the highest point around instead of the nearest gentle slope. */
+  summit?: boolean;
 }
 
-export const ALPINE_PEAKS: readonly Peak[] = [
-  { name: 'Mont Blanc', altLabel: '4808m', lat: 45.8326, lon: 6.8652, procX: -1650, procZ: -2150 },
-  { name: 'Mont Blanc du Tacul', altLabel: '4248m', lat: 45.8565, lon: 6.8886, procX: -720, procZ: -1200 },
-  { name: 'Grandes Jorasses', altLabel: '4208m', lat: 45.8692, lon: 6.9881, procX: 1820, procZ: -2100 },
-  { name: 'Aiguille Verte', altLabel: '4122m', lat: 45.935, lon: 6.97, procX: 2150, procZ: -850 },
-  { name: 'Dent du Géant', altLabel: '4013m', lat: 45.862, lon: 6.9508, procX: 1080, procZ: -1750 },
-  { name: 'Aiguille du Midi', altLabel: '3842m', lat: 45.8788, lon: 6.8874, procX: -1380, procZ: -520 },
-  { name: 'Les Drus', altLabel: '3754m', lat: 45.9325, lon: 6.9564, procX: 1520, procZ: -1320 },
+export const PEAKS: readonly Peak[] = [
+  { name: 'Everest', alt: 8849, lat: 27.98806, lon: 86.92528, procX: -1650, procZ: -2150 },
+  { name: 'Lhotse', alt: 8516, lat: 27.96173, lon: 86.93233, procX: -720, procZ: -1200 },
+  { name: 'Lhotse Shar', alt: 8383, lat: 27.959, lon: 86.94366, procX: 1820, procZ: -2100 },
+  { name: 'Nuptse', alt: 7861, lat: 27.96749, lon: 86.88701, procX: 2150, procZ: -850 },
+  { name: 'Changtse', alt: 7543, lat: 28.0257, lon: 86.91087, procX: 1080, procZ: -1750 },
+  { name: 'Pumori', alt: 7161, lat: 28.0147, lon: 86.8281, procX: -1380, procZ: -520 },
+  { name: 'Makalu', alt: 8485, lat: 27.8897, lon: 87.0886, procX: 9000, procZ: 6000 },
+  { name: 'Cho Oyu', alt: 8188, lat: 28.0942, lon: 86.6608, procX: -12000, procZ: -6000 },
+  { name: 'Ama Dablam', alt: 6812, lat: 27.8614, lon: 86.8612, procX: -3000, procZ: 9000 },
+  { name: 'Kangchenjunga', alt: 8586, lat: 27.7025, lon: 88.1475, procX: 60000, procZ: 15000 },
+  { name: 'Shishapangma', alt: 8027, lat: 28.3533, lon: 85.7785, procX: -60000, procZ: -20000 },
 ];
 
 export const DROP_ZONES: readonly DropZone[] = [
-  { id: 'vallee_blanche', name: 'VALLÉE BLANCHE — COL DU MIDI', lat: 45.8758, lon: 6.8902, procX: 120, procZ: 1450 },
-  { id: 'tacul_north', name: 'MONT BLANC DU TACUL — NORTH FACE', lat: 45.8618, lon: 6.8895, procX: -420, procZ: 1120 },
-  { id: 'midi_north', name: 'AIGUILLE DU MIDI — NORTH WALL', lat: 45.8825, lon: 6.8885, procX: -640, procZ: 540 },
-  { id: 'plan_aiguille', name: "PLAN DE L'AIGUILLE — GLACIER BOWL", lat: 45.8975, lon: 6.8915, procX: 160, procZ: -140 },
-  { id: 'cosmiques', name: 'COSMIQUES COULOIR — GRANITE CHUTE', lat: 45.8736, lon: 6.8842, procX: 520, procZ: 860 },
-  { id: 'glacier_geant', name: 'GLACIER DU GÉANT — HIGH POWDER', lat: 45.8678, lon: 6.9175, procX: -180, procZ: 1740 },
-  // Found by simulating thousands of runs on the real terrain: big falls that stay big when steered off line.
-  { id: 'midi_descent', name: 'MIDI 1400 — NORTH FACE DESCENT', lat: 45.879509, lon: 6.886950, procX: -640, procZ: 540, plunge: 1400 },
-  { id: 'midi_cliff', name: 'MIDI CLIFF — WEST DROP', lat: 45.875190, lon: 6.881144, procX: -900, procZ: 300, plunge: 200 },
-  { id: 'tacul_cliff', name: 'TACUL CLIFF — LONG AIR', lat: 45.858453, lon: 6.881918, procX: -420, procZ: 1120, plunge: 340 },
-  { id: 'geant_cliff', name: 'GÉANT CLIFF — SOUTH DROP', lat: 45.857553, lon: 6.960623, procX: 520, procZ: 860, plunge: 200 },
+  { id: 'summit', name: 'EVEREST SUMMIT — ROOF OF THE WORLD', lat: 27.98932, lon: 86.92546, procX: 120, procZ: 1450, summit: true },
+  { id: 'south_col', name: 'SOUTH COL — LHOTSE FACE', lat: 27.9735, lon: 86.93, procX: -420, procZ: 1120 },
+  { id: 'north_col', name: 'NORTH COL — RONGBUK SIDE', lat: 28.0103, lon: 86.929, procX: -640, procZ: 540 },
+  { id: 'western_cwm', name: 'WESTERN CWM — VALLEY OF SILENCE', lat: 27.98, lon: 86.9, procX: 160, procZ: -140 },
+  { id: 'hornbein', name: 'HORNBEIN COULOIR — NORTH FACE', lat: 27.9905, lon: 86.9225, procX: 520, procZ: 860 },
+  { id: 'icefall', name: 'KHUMBU ICEFALL — INTO THE CLOUDS', lat: 27.99, lon: 86.878, procX: -180, procZ: 1740 },
+  { id: 'ridge_wall', name: 'NUPTSE–LHOTSE WALL — BIG AIR', lat: 27.95796, lon: 86.91598, procX: 520, procZ: 860, plunge: 700 },
+  { id: 'lhotse_south', name: 'LHOTSE SOUTH FACE — BIGGEST DROP', lat: 27.96002, lon: 86.92510, procX: 520, procZ: 860, plunge: 900 },
+  { id: 'west_ridge', name: 'EVEREST WEST RIDGE — INTO THE CWM', lat: 27.98952, lon: 86.92207, procX: 520, procZ: 860, plunge: 480 },
+  { id: 'kangshung', name: 'KANGSHUNG FACE — EAST WALL', lat: 27.98990, lon: 86.92690, procX: 520, procZ: 860, plunge: 520 },
 ];
 
 export interface CameraMode {

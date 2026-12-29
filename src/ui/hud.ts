@@ -1,4 +1,4 @@
-import { ALPINE_PEAKS, DROP_ZONES } from '../config';
+import { PEAKS, DROP_ZONES } from '../config';
 import { DEG2RAD, RAD2DEG, wrapAngle } from '../core/math';
 import type { SkierState } from '../skier/state';
 import { SURFACE_PHYSICS } from '../skier/surfaces';
@@ -12,10 +12,10 @@ export class Hud {
   private readonly pins: { el: HTMLElement; at: Point }[];
 
   constructor(private readonly skier: SkierState, peakAt: (index: number) => Point) {
-    this.pins = ALPINE_PEAKS.map((pk, i) => {
+    this.pins = PEAKS.map((pk, i) => {
       const el = document.createElement('div');
       el.className = 'peak-pin';
-      el.innerHTML = `<div class="pk-tick"></div><div class="pk-name">${pk.name}</div><div class="pk-alt">${pk.altLabel}</div>`;
+      el.innerHTML = `<div class="pk-tick"></div><div class="pk-name">${pk.name}</div><div class="pk-alt">${pk.alt}m</div>`;
       dom.compassRibbon.appendChild(el);
       return { el, at: peakAt(i) };
     });

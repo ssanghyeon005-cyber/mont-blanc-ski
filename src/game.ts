@@ -1,11 +1,12 @@
-import { PerspectiveCamera, Scene, WebGLRenderer } from 'three';
+import { PerspectiveCamera, Scene, WebGLRenderer, type Vector3 } from 'three';
 import { AudioEngine } from './audio/engine';
 import { createAudioTelemetry, updateAudioTelemetry } from './audio/telemetry';
-import { ALPINE_PEAKS, CAM_MODES, DROP_ZONES, type Place } from './config';
-import { approach, clamp } from './core/math';
+import { PEAKS, CAM_MODES, DROP_ZONES, type Place } from './config';
+import { approach, clamp, smoothstep } from './core/math';
 import { bindControls, type GameActions } from './input/bindings';
 import { InputState } from './input/input';
 import { Lighting } from './render/lighting';
+import { CloudSea, RidgeMist, cloudTile } from './render/clouds';
 import { RenderPipeline } from './render/pipeline';
 import { CANVAS_DPR, LOAD_QUALITY, MIN_SCENE_DPR, QUALITY, type QualityId } from './render/quality';
 import { createSky, SkyEnvironment } from './render/sky';
@@ -17,6 +18,7 @@ import { SnowChunks, SnowSpray } from './snow/particles';
 import { layOldTracks } from './snow/oldTracks';
 import { SnowFx } from './snow/snowFx';
 import { TrackField } from './snow/trackField';
+import { Backdrop } from './terrain/backdrop';
 import { latLonToWorld } from './terrain/geo';
 import type { TerrainField } from './terrain/terrainField';
 import { TerrainRenderer } from './terrain/terrainRenderer';
@@ -33,6 +35,12 @@ export class Game implements GameActions {
   readonly lighting = new Lighting();
   readonly camera = new PerspectiveCamera(66, 1, 0.1, 45000);
   private readonly scene = new Scene();
+  /** Sky and everything beyond the detailed terrain. */
+  private readonly farScene = new Scene();
+  private readonly farCamera = new PerspectiveCamera(66, 1, 4000, 400000);
+  private readonly backdrop: Backdrop | null;
+  private readonly clouds: CloudSea;
+  private readonly mist: RidgeMist;
   private readonly audio = createAudioTelemetry();
   private readonly sound = new AudioEngine();
   private readonly pipeline: RenderPipeline;
@@ -68,8 +76,15 @@ export class Game implements GameActions {
     const spray = new SnowSpray(uniforms);
     const chunks = new SnowChunks(field);
     this.fx = new SnowFx(this.skier, this.tracks, spray, chunks);
+    this.backdrop = field.far ? new Backdrop(field.far, uniforms, this.terrain.uniforms.uNoiseTex) : null;
+    const cloudUniforms = { ...this.terrain.uniforms, uCloudTile: { value: cloudTile() } };
+    this.clouds = new CloudSea(cloudUniforms, this.backdrop ? { value: this.backdrop.map } : null);
+    this.mist = new RidgeMist(cloudUniforms, field);
+    this.farScene.add(createSky(uniforms));
+    if (this.backdrop) this.farScene.add(this.backdrop.group);
+    if (this.clouds.far) this.farScene.add(this.clouds.far);
     this.scene.add(
-      createSky(uniforms), this.terrain.mesh, this.rig.root, chunks.mesh, ...spray.points, this.lighting.sun, this.lighting.hemi,
+      this.terrain.mesh, this.clouds.near, this.mist.mesh, this.rig.root, chunks.mesh, ...spray.points, this.lighting.sun, this.lighting.hemi,
     );
 
     this.physics = new SkiPhysics(this.skier, this.input, field, this.settings, this.audio, {
@@ -87,9 +102,10 @@ export class Game implements GameActions {
     this.drops = DROP_ZONES.map((z) => {
       const p = place(z);
       // The cliff starts are exact; anywhere else nearby may miss the edge.
+      if (z.summit && field.usingDem) return field.summitNear(p.x, p.z);
       return z.plunge && field.usingDem ? p : field.findDropPoint(p.x, p.z);
     });
-    this.hud = new Hud(this.skier, (i) => place(ALPINE_PEAKS[i]));
+    this.hud = new Hud(this.skier, (i) => place(PEAKS[i]));
     this.hud.buildDropMenu((i) => field.macroHeight(this.drops[i].x, this.drops[i].z), (i) => this.spawn(i));
 
     this.relight();
@@ -148,6 +164,7 @@ export class Game implements GameActions {
   /** Redo everything that depends on the sun and the sky. */
   private relight(): void {
     this.terrain.bakeSunShadows(this.renderer);
+    this.backdrop?.bakeShadows(this.lighting.uniforms.uSunDir.value);
     this.scene.environment = this.sky.update();
   }
 
@@ -189,6 +206,13 @@ export class Game implements GameActions {
     this.camera.updateProjectionMatrix();
   }
 
+  /** Direct sun at a point: none behind a mountain, little under the clouds. */
+  private sunAt(p: Vector3): number {
+    const u = this.lighting.uniforms;
+    const under = 1 - smoothstep(u.uValleyCloudAlt.value - 380, u.uValleyCloudAlt.value - 40, p.y);
+    return this.field.sunVisibility(p.x, p.y + 1, p.z, u.uSunDir.value) * (1 - 0.85 * under * u.uValleyCloudDensity.value);
+  }
+
   // ---- Frame -------------------------------------------------------------------------------
 
   /** Advance the simulation and draw once. `dt` in seconds. */
@@ -207,7 +231,7 @@ export class Game implements GameActions {
     this.cameraRig.update(dt, elapsed, storm, this.fx.sink);
     this.cameraRig.writeShadow(this.terrain.bodyA, this.terrain.bodyB);
     this.fx.ambient(camera.position.x, camera.position.y, camera.position.z, s.skiYaw + s.headYaw, storm, dt);
-    lighting.setLocalSun(approach(u.uLocalSun.value, this.field.sunVisibility(s.pos.x, s.pos.y + 1, s.pos.z, u.uSunDir.value), dt * 8));
+    lighting.setLocalSun(approach(u.uLocalSun.value, this.sunAt(s.pos), dt * 8));
     this.scene.environmentIntensity = 0.62 + 0.38 * u.uLocalSun.value;
     this.fx.spray.update(dt, storm, s.vel);
     this.fx.chunks.update(dt, camera.position);
@@ -218,10 +242,17 @@ export class Game implements GameActions {
     u.uTime.value = elapsed;
     u.uCamPos.value.copy(camera.position);
     this.terrain.update(camera);
+    this.clouds.update(camera.position.x, camera.position.z);
+    this.mist.update(camera.position, elapsed, 1 - storm * 0.6);
+    this.farCamera.position.copy(camera.position);
+    this.farCamera.quaternion.copy(camera.quaternion);
+    this.farCamera.fov = camera.fov;
+    this.farCamera.aspect = camera.aspect;
+    this.farCamera.updateProjectionMatrix();
     this.tracks.render(this.renderer, s.pos.x, s.pos.z, elapsed);
     this.pipeline.meter(lighting.uniforms.uLocalSun.value, dt);
     this.pipeline.render(
-      this.scene, camera, this.settings.motionBlur ? this.cameraRig.blur : 0,
+      this.farScene, this.farCamera, this.scene, camera, this.settings.motionBlur ? this.cameraRig.blur : 0,
       clamp(0.5 - s.headYaw * 0.14, 0.25, 0.75), clamp(0.48 + s.headPitch * 0.14, 0.28, 0.72),
     );
   }

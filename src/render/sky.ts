@@ -19,7 +19,8 @@ function skyMesh(shared: SharedUniforms, environment: boolean): Mesh {
       void main() {
         vDir = position;
         // Rotation only: the dome is always centred on the eye.
-        gl_Position = projectionMatrix * vec4(mat3(viewMatrix) * position, 1.0);
+        // Pinned to the far plane, so no near plane can clip it.
+        gl_Position = (projectionMatrix * vec4(mat3(viewMatrix) * position, 1.0)).xyww;
       }
     `,
     fragmentShader: [noiseGlsl, atmosphereGlsl, skyFrag].join('\n'),

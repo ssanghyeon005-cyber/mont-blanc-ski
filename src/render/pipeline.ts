@@ -207,7 +207,7 @@ export class RenderPipeline {
   private readonly final = this.pass(FINAL, {
     uScene: { value: null }, uBloom: { value: null }, uBloomAmount: { value: 0 }, uBlur: { value: 0 },
     uFocus: { value: new Vector2(0.5, 0.48) }, uSaturation: { value: 0.98 },
-    uExposure: { value: 0.52 }, uWhite: { value: new Vector3(1, 1, 1) }, uPixel: { value: new Vector2() }, uSharpen: { value: 0 },
+    uExposure: { value: 0.37 }, uWhite: { value: new Vector3(1, 1, 1) }, uPixel: { value: new Vector2() }, uSharpen: { value: 0 },
   });
 
   /**
@@ -215,7 +215,7 @@ export class RenderPipeline {
    * inside a mountain's shadow the exposure opens up.
    */
   meter(localSun: number, dt: number): void {
-    const target = 0.52 + 0.33 * (1 - localSun);
+    const target = 0.37 + 0.28 * (1 - localSun);
     const u = this.final.uniforms.uExposure;
     const k = 1 - Math.exp(-dt * 1.6);
     u.value += (target - u.value) * k;
@@ -290,9 +290,14 @@ export class RenderPipeline {
     this.final.uniforms.uBloom.value = src.texture;
   }
 
-  render(scene: Scene, camera: PerspectiveCamera, blur: number, focusX: number, focusY: number): void {
+  /** `far` is drawn first and on its own depth range: from ski tips to 160 km is too much for one depth buffer. */
+  render(far: Scene, farCamera: PerspectiveCamera, scene: Scene, camera: PerspectiveCamera, blur: number, focusX: number, focusY: number): void {
     this.renderer.setRenderTarget(this.target);
+    this.renderer.render(far, farCamera);
+    this.renderer.autoClear = false;
+    this.renderer.clearDepth();
     this.renderer.render(scene, camera);
+    this.renderer.autoClear = true;
     if (this.bloom) this.renderBloom();
     const u = this.final.uniforms;
     if (!this.bloom) u.uBloom.value = this.bloomDown[0].texture;

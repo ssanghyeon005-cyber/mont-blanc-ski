@@ -4,9 +4,9 @@ in vec3 vDir;
 void main() {
   vec3 dir = normalize(vDir);
   float elev = clamp(dir.y, 0.0, 1.0);
-  // Thin air above 3000 m: the pale band hugs the horizon and the blue deepens fast.
-  float horizonCurve = pow(1.0 - elev, 4.2);
-  vec3 sky = mix(uSkyZenith, uSkyHorizon, horizonCurve);
+  // With two thirds of the air below, the sky is dark blue almost down to the horizon, where a thin pale band glows.
+  float horizonCurve = pow(1.0 - elev, 6.5);
+  vec3 sky = mix(uSkyZenith, uSkyHorizon, horizonCurve * 0.85);
 
   float sunDot = max(0.0, dot(dir, uSunDir));
   float clear = 1.0 - uStorm;
@@ -34,11 +34,15 @@ void main() {
   // Meet the fogged horizon of the terrain without a seam.
   float sunSide = pow(sunDot, 5.0) * (1.0 - uStorm * 0.9);
   vec3 fogCol = mix(uFogColor, uSunColor * 1.02, 0.45 * sunSide);
-  sky = mix(sky, fogCol, 1.0 - smoothstep(-0.03, 0.10, dir.y));
+  sky = mix(sky, fogCol, exp(-max(dir.y + 0.01, 0.0) * 17.0));
 #ifdef ENVIRONMENT
   // Below the horizon there is snow: bright towards the sun's side of the valley, blue away from it.
   vec3 snowfield = uSunColor * uSunIntensity * max(uSunDir.y, 0.0) * 0.62 * mix(1.0, 0.45, uStorm) + uShadowSky * uShadowFill;
   sky = mix(sky, snowfield / SKY_GAIN, 1.0 - smoothstep(-0.10, 0.02, dir.y));
 #endif
-  gl_FragColor = vec4(sky * SKY_GAIN, 1.0);
+  sky *= SKY_GAIN;
+#ifndef ENVIRONMENT
+  sky = layerFog(sky, uCamPos + dir * 40000.0, underClouds());
+#endif
+  gl_FragColor = vec4(sky, 1.0);
 }

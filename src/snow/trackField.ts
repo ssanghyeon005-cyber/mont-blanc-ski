@@ -129,12 +129,16 @@ export class TrackField {
         in vec3 vShape;
         void main() {
           float churn = vSide.w;
-          float lumps = vnoise(vWorld * 9.0) * 0.5 + vnoise(vWorld * 21.0) * 0.32 + vnoise(vWorld * 47.0) * 0.18;
+          // Turned and bent, or the noise grid shows as a tyre tread along a straight run.
+          vec2 lp = mat2(0.83, 0.56, -0.56, 0.83) * vWorld + (vec2(vnoise(vWorld * 2.3), vnoise(vWorld * 2.3 + 31.0)) - 0.5) * 0.5;
+          float lumps = vnoise(lp * 3.9) * 0.62 + vnoise(mat2(0.42, 0.91, -0.91, 0.42) * lp * 9.7) * 0.38;
           float hw = vShape.x;
-          float x = vAcross + (lumps - 0.5) * 0.05 * (0.3 + churn);
+          float x = vAcross + (lumps - 0.5) * 0.035 * (0.3 + churn);
           float ax = abs(x);
-          float wall = 1.0 - smoothstep(hw * 0.70, hw * 1.12 + 0.012, ax);
-          float depth = vShape.z * wall * (1.0 + 0.4 * vSide.z * clamp(x / hw, -1.0, 1.0)) * (1.0 - 0.22 * churn * lumps);
+          float wall = 1.0 - smoothstep(hw * 0.55, hw * 1.15 + 0.012, ax);
+          // The base drags loose grains along: streaks in the direction of travel, no finer than the map can hold.
+          float scrape = vnoise(vec2(vAcross * 21.0 + 2.5 * vnoise(vWorld * 0.9), 3.0));
+          float depth = vShape.z * wall * (1.0 + 0.4 * vSide.z * clamp(x / hw, -1.0, 1.0)) * (1.0 - 0.22 * churn * lumps) * (0.72 + 0.50 * scrape);
           float bermSide = mix(vSide.x, vSide.y, smoothstep(-0.02, 0.02, x));
           float ramp = smoothstep(hw * 0.86, hw * 1.16 + 0.015, ax);
           float fall = clamp((vShape.y - ax) / max(vShape.y - hw * 1.1, 1e-3), 0.0, 1.0);

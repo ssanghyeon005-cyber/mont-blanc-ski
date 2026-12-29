@@ -1,4 +1,4 @@
-import { INNER_SPAN, INNER_TILES, OUTER_SPAN, OUTER_TILES } from '../config';
+import { FAR_TILES, INNER_SPAN, INNER_TILES, OUTER_SPAN, OUTER_TILES } from '../config';
 import { LOAD_QUALITY } from '../render/quality';
 import { runBake } from './bakeClient';
 import { loadDemMosaic, type DemMosaic } from './demLoader';
@@ -6,10 +6,10 @@ import { TerrainField } from './terrainField';
 
 /** Download elevation, then bake every grid and relief texture in parallel workers. */
 export async function loadTerrain(progress: (msg: string) => void): Promise<TerrainField> {
-  const total = 18;
+  const total = 30;
   let done = 0;
-  progress(`샤모니·몽블랑 DEM 타일 불러오는 중 (0/${total})...`);
-  const onTile = (): void => progress(`샤모니·몽블랑 DEM 타일 불러오는 중 (${++done}/${total})...`);
+  progress(`에베레스트 DEM 타일 불러오는 중 (0/${total})...`);
+  const onTile = (): void => progress(`에베레스트 DEM 타일 불러오는 중 (${++done}/${total})...`);
   let inner: DemMosaic | null = null;
   let outer: DemMosaic | null = null;
   try {
@@ -19,6 +19,9 @@ export async function loadTerrain(progress: (msg: string) => void): Promise<Terr
     inner = null;
     outer = null;
   }
+
+  // Only scenery: the game runs without it.
+  const far = inner ? await loadDemMosaic(FAR_TILES, onTile).catch(() => null) : null;
 
   const jobs = 6;
   let baked = 0;
@@ -37,5 +40,5 @@ export async function loadTerrain(progress: (msg: string) => void): Promise<Terr
     track(runBake({ kind: 'detail', name: 'grain', size })),
     track(runBake({ kind: 'detail', name: 'rock', size })),
   ]);
-  return new TerrainField(innerGrid, outerGrid, { soft, sastrugi, grain, rock }, inner !== null);
+  return new TerrainField(innerGrid, outerGrid, { soft, sastrugi, grain, rock }, inner !== null, far);
 }

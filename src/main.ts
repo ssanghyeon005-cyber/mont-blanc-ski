@@ -29,8 +29,8 @@ async function boot(): Promise<void> {
 
   const field = await loadTerrain((msg) => (dom.loaderMsg.textContent = msg));
   dom.demAttr.textContent = field.usingDem
-    ? 'Elevation: AWS Open Data Terrain Tiles / Mapzen (Chamonix · Mont Blanc)'
-    : '가상 지형으로 실행 중 · 실제 몽블랑 지형을 받지 못했어요. 새로고침해 주세요.';
+    ? 'Elevation: AWS Open Data Terrain Tiles / Mapzen (Everest · Himalaya)'
+    : '가상 지형으로 실행 중 · 실제 에베레스트 지형을 받지 못했어요. 새로고침해 주세요.';
 
   dom.loaderMsg.textContent = '셰이더·장비·눈 입자 초기화 중...';
   await yieldToUI();
