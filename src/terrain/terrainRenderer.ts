@@ -48,15 +48,19 @@ export const CONSTANTS = `
 `;
 
 /** GLSL lookup helpers for each entry of DETAIL_LAYERS. */
-function layerGlsl(): string {
+function layerGlsl(tiles: TerrainField['tiles']): string {
   return LAYER_IDS.map((id) => {
     const l = DETAIL_LAYERS[id];
     const c = f(Math.cos(l.angle));
     const s = f(Math.sin(l.angle));
     const k = f(l.scale / DETAIL_SPAN[l.tile]);
     const texel = DETAIL_SPAN[l.tile] / LOAD_QUALITY.detailSize / l.scale;
+    let highest = 0;
+    for (const h of tiles[l.tile].heights) highest = Math.max(highest, h);
     return `
 #define LAYER_AMP_${id} ${f(l.amp)}
+/** No point of the layer is higher than this. */
+#define LAYER_MAX_${id} ${(highest * l.amp * 1.001).toFixed(6)}
 vec2 layerUV_${id}(vec2 p) { return vec2(${c} * p.x + ${s} * p.y, -(${s}) * p.x + ${c} * p.y) * ${k}; }
 /** World-space gradient of the layer from a texture sample. */
 vec2 layerGrad_${id}(vec4 t) { return mat2(${c}, ${s}, -(${s}), ${c}) * t.yz * ${f(l.scale * l.amp)}; }
@@ -243,7 +247,7 @@ export class TerrainRenderer {
       uBodyB: { value: this.bodyB },
     };
 
-    const layers = layerGlsl();
+    const layers = layerGlsl(field.tiles);
     const material = new ShaderMaterial({
       uniforms: this.uniforms,
       vertexShader: [CONSTANTS, macroGlsl, detailGlsl, layers, terrainVert].join('\n'),

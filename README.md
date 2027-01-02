@@ -19,6 +19,10 @@ npm run preview   # 빌드 결과 확인
 npm test          # 단위 테스트
 ```
 
+지형 높이는 C++(`src/terrain/cpp/bake.cpp`)를 웹어셈블리로 바꿔서 굽습니다. 만들어 둔 `bake.wasm`이 저장소에 있으니
+C++를 고쳤을 때만 [Emscripten](https://emscripten.org)을 설치하고 `npm run build-wasm`을 실행합니다.
+웹어셈블리가 안 되는 곳에서는 같은 계산을 하는 `heightBake.ts`가 대신 돌아갑니다.
+
 `dist/`는 정적 파일이라 어떤 웹 서버에든 그대로 올릴 수 있습니다. 파일을 더블클릭해 `file://`로 열면
 브라우저가 모듈과 지형 타일을 막으므로 동작하지 않습니다.
 

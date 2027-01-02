@@ -1,4 +1,4 @@
-import { PerspectiveCamera, Scene, WebGLRenderer, type Vector3 } from 'three';
+import { PerspectiveCamera, Scene, Vector2, WebGLRenderer, type Object3D, type Vector3 } from 'three';
 import { AudioEngine } from './audio/engine';
 import { createAudioTelemetry, updateAudioTelemetry } from './audio/telemetry';
 import { PEAKS, CAM_MODES, DROP_ZONES, type Place } from './config';
@@ -64,6 +64,7 @@ export class Game implements GameActions {
   /** Frame rate AUTO tries to hold; lowered once the display turns out to be capped. */
   private fpsGoal = 48;
   private sceneDpr = 1;
+  private readonly canvasSize = new Vector2();
   private minDpr = MIN_SCENE_DPR;
   private probe: { fps: number; scale: number; wait: number } | null = null;
   private lastTime = 0;
@@ -128,7 +129,9 @@ export class Game implements GameActions {
   /** Fetches PhysX in the background. The game is playable all along and changes over whenever it is ready. */
   async bringPhysx(): Promise<void> {
     try {
-      this.world = await PhysxWorld.load(this.field);
+      const world = await PhysxWorld.load(this.field);
+      await world.warmUp(this.skier.pos, () => new Promise((resolve) => setTimeout(resolve, 16)));
+      this.world = world;
       dom.setPhysxLabel.textContent = this.world.version;
     } catch (err) {
       console.warn('PhysX is not available here, the built-in physics stay on:', err);
@@ -219,8 +222,12 @@ export class Game implements GameActions {
     const native = window.devicePixelRatio || 1;
     const canvas = Math.min(native, Math.max(CANVAS_DPR, q.maxDpr));
     this.sceneDpr = Math.min(canvas, Math.max(Math.min(native, q.maxDpr) * this.autoScale, Math.min(q.maxDpr, this.minDpr)));
-    this.renderer.setPixelRatio(canvas);
-    this.renderer.setSize(w, h, false);
+    // Setting the size makes the browser replace the canvas even if it stays the same, which costs a frame.
+    const old = this.renderer.getSize(this.canvasSize);
+    if (old.x !== w || old.y !== h || this.renderer.getPixelRatio() !== canvas) {
+      this.renderer.setPixelRatio(canvas);
+      this.renderer.setSize(w, h, false);
+    }
     this.pipeline.resize(q, this.sceneDpr / canvas);
     this.fx.spray.setViewport(h * this.sceneDpr);
     this.camera.aspect = w / h;
@@ -233,6 +240,21 @@ export class Game implements GameActions {
   }
 
   // ---- Frame -------------------------------------------------------------------------------
+
+  /**
+   * The first picture, behind the loading screen. Skis, boots and gloves are drawn even where the camera does not see
+   * them: their shaders and textures would otherwise be made when they first come into view, and stop the run for that.
+   */
+  firstFrame(): void {
+    const culled: Object3D[] = [];
+    this.rig.root.traverse((o) => {
+      if (!o.frustumCulled) return;
+      o.frustumCulled = false;
+      culled.push(o);
+    });
+    this.frame(1 / 60);
+    for (const o of culled) o.frustumCulled = true;
+  }
 
   /** Advance the simulation and draw once. `dt` in seconds. */
   frame(dt: number): void {

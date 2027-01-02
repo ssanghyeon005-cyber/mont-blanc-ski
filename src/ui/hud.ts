@@ -6,6 +6,11 @@ import { dom } from './dom';
 
 type Point = { x: number; z: number };
 
+/** Writes a text only when it changed: even the same one again makes the browser lay out and paint anew. */
+function print(el: HTMLElement, text: string): void {
+  if (el.textContent !== text) el.textContent = text;
+}
+
 export class Hud {
   /** 0 = full HUD, 1 = raw recording overlay, 2 = nothing. */
   private mode = 0;
@@ -66,38 +71,40 @@ export class Hud {
 
   update(elapsed: number, cameraFov: number): void {
     const s = this.skier;
+    // Read before anything is written: in between, the browser would have to lay the page out again for every peak.
+    const ribbon = this.mode === 0 ? dom.compassRibbon.clientWidth : 0;
     const speed = Math.round(s.speedKmh);
     const alt = Math.round(s.pos.y);
     if (this.mode === 1) {
       const mm = String(Math.floor(elapsed / 60)).padStart(2, '0');
       const ss = String(Math.floor(elapsed % 60)).padStart(2, '0');
-      dom.rawRecTime.textContent = `REC ${mm}:${ss}`;
-      dom.rawRecMeta.textContent = `4K · 60 · ${alt}m · ${speed} KM/H`;
+      print(dom.rawRecTime, `REC ${mm}:${ss}`);
+      print(dom.rawRecMeta, `4K · 60 · ${alt}m · ${speed} KM/H`);
     }
     if (this.mode !== 0) return;
 
     const edge = Math.round(Math.abs(s.edgeAngle) * RAD2DEG);
-    dom.speedVal.textContent = String(speed).padStart(2, '0');
-    dom.altVal.textContent = String(alt);
-    dom.slopeVal.textContent = `${Math.round(s.slopeDeg)}°`;
-    dom.dropVal.textContent = `${Math.max(0, Math.round(s.startAlt - s.pos.y))}m`;
-    dom.edgeVal.textContent = edge < 4 ? 'FLAT' : `${s.edgeAngle > 0 ? 'L' : 'R'} ${edge}°`;
+    print(dom.speedVal, String(speed).padStart(2, '0'));
+    print(dom.altVal, String(alt));
+    print(dom.slopeVal, `${Math.round(s.slopeDeg)}°`);
+    print(dom.dropVal, `${Math.max(0, Math.round(s.startAlt - s.pos.y))}m`);
+    print(dom.edgeVal, edge < 4 ? 'FLAT' : `${s.edgeAngle > 0 ? 'L' : 'R'} ${edge}°`);
     dom.fallArrowGroup.style.transform = `rotate(${s.fallRelDeg.toFixed(1)}deg)`;
 
     if (dom.surfaceChip.dataset.surf !== s.surface) {
       dom.surfaceChip.dataset.surf = s.surface;
-      dom.surfaceChip.textContent = SURFACE_PHYSICS[s.surface].label;
+      print(dom.surfaceChip, SURFACE_PHYSICS[s.surface].label);
     }
     if (dom.stanceChip.dataset.mode !== s.stance) {
       dom.stanceChip.dataset.mode = s.stance;
-      dom.stanceChip.textContent = s.stance;
+      print(dom.stanceChip, s.stance);
     }
 
     dom.popBar.classList.toggle('show', s.popCharge > 0.02);
     if (s.popCharge > 0.02) dom.popFill.style.width = `${(s.popCharge * 100).toFixed(0)}%`;
     const inAir = !s.grounded && s.airTime > 0.14;
     dom.airBadge.classList.toggle('show', inAir);
-    if (inAir) dom.airBadge.textContent = `AIR ${s.airTime.toFixed(1)}s`;
+    if (inAir) print(dom.airBadge, `AIR ${s.airTime.toFixed(1)}s`);
 
     // Buttons step back while moving, so the mountain fills the view.
     dom.hud.classList.toggle('riding', s.started && s.speedKmh > 12);
@@ -107,7 +114,7 @@ export class Hud {
     const shown: number[] = [];
     for (const { el, at } of this.pins) {
       const diff = wrapAngle(Math.atan2(s.pos.x - at.x, s.pos.z - at.z) - viewYaw);
-      const px = (diff / halfSpan) * dom.compassRibbon.clientWidth * 0.5;
+      const px = (diff / halfSpan) * ribbon * 0.5;
       // Peaks in nearly the same direction would print over each other: keep the first.
       const visible = Math.abs(diff) <= halfSpan && shown.every((o) => Math.abs(o - px) > 92);
       if (visible) shown.push(px);

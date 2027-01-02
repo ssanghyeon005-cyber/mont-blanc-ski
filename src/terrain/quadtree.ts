@@ -24,7 +24,7 @@ export type BoxTest = (minX: number, minY: number, minZ: number, maxX: number, m
 
 /**
  * Continuous-distance LOD quadtree (after Strugar's CDLOD). Selects patches around the viewer and
- * writes them as instances: origin x, origin z, patch size, morph end distance.
+ * writes them, front to back, as instances: origin x, origin z, patch size, morph end distance.
  */
 export class TerrainQuadtree {
   readonly instances: Float32Array;
@@ -75,7 +75,11 @@ export class TerrainQuadtree {
   private visit(x: number, z: number, size: number, level: number): void {
     if (!this.inView(x, z, size)) return;
     const half = size / 2;
-    for (let q = 0; q < 4; q++) {
+    // Nearest quarter first, the one across from it last: what is drawn early hides what comes behind it, and the
+    // GPU can skip shading that.
+    const nearest = (this.vx > x + half ? 1 : 0) | (this.vz > z + half ? 2 : 0);
+    for (let n = 0; n < 4; n++) {
+      const q = n ^ nearest;
       const cx = x + (q & 1) * half;
       const cz = z + (q >> 1) * half;
       if (level > 0 && this.distance(cx, cz, half) < this.ranges[level - 1]) {

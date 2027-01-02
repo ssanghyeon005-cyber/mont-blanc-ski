@@ -97,10 +97,15 @@ export class PhysxWorld {
   private readonly back = new Vector3();
   private readonly clods: { body: Body; shape: Shape; inScene: boolean }[] = [];
 
-  /** Downloads and starts the engine (about 2 MB). `options` is for tests, which have no server to fetch from. */
+  private static engine: Promise<Px> | null = null;
+
+  /** Downloads and starts the engine (about 2 MB) ahead of `load`. `options` is for tests, which have no server to fetch from. */
+  static fetchEngine(options?: Parameters<Loader>[0]): Promise<Px> {
+    return (this.engine ??= import('physx-js-webidl').then((m) => (m as unknown as { default: Loader }).default(options)));
+  }
+
   static async load(field: TerrainField, options?: Parameters<Loader>[0]): Promise<PhysxWorld> {
-    const { default: start } = (await import('physx-js-webidl')) as unknown as { default: Loader };
-    return new PhysxWorld(await start(options), field);
+    return new PhysxWorld(await PhysxWorld.fetchEngine(options), field);
   }
 
   private constructor(private readonly px: Px, private field: TerrainField) {
@@ -232,6 +237,27 @@ export class PhysxWorld {
       }
     }
     return false;
+  }
+
+  /**
+   * Gets everything ready that the first step would otherwise do all at once, in the middle of a run: the ground
+   * around `at` (which may move meanwhile), one tile after each `pause`, and a first go at every kind of collision,
+   * because browsers compile WebAssembly when it is first called.
+   */
+  async warmUp(at: Vector3, pause: () => Promise<void>): Promise<void> {
+    do await pause(); while (this.prepare(at.x, at.z));
+    this.place(at.x, at.y + FOOT_RADIUS, at.z);
+    const lump = at.clone().setY(at.y + 0.05);
+    const still = new Vector3();
+    this.throwClod(0, lump, still, still, new Vector3(0.05, 0.05, 0.05), 380);
+    const stance: Stance = {
+      fwd: new Vector3(0, 0, -1), right: new Vector3(1, 0, 0), up: new Vector3(0, 1, 0), roll: 0, turn: 0, down: true, press: [5, 5], load: [0, 0],
+    };
+    for (let i = 0; i < 3; i++) {
+      await pause();
+      this.step(new Vector3(0, -1, 0), 0.0125, still.set(0, 0, 0), GRAVITY, stance);
+    }
+    this.dropClod(0);
   }
 
   /** Lays a height field of `PATCH` x `PATCH` tiles under the skier, with its corner at tile (ix, iz). */

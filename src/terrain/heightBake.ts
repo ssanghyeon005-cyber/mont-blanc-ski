@@ -1,5 +1,6 @@
 /**
  * Turns the raw ~17 m DEM into the smooth, detailed macro terrain. Pure functions, run in a worker.
+ * The game normally runs the C++ copy of this (cpp/bake.cpp), which must give the same result: change both together.
  *
  *   DEM -> cubic B-spline resample -> snow rollers / wind drifts / rock buttresses
  *       -> gradient, sky occlusion, curvature, surface masks

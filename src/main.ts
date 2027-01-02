@@ -1,6 +1,7 @@
 import { WebGLRenderer } from 'three';
 import { yieldToUI } from './core/env';
 import { Game } from './game';
+import { PhysxWorld } from './physx/world';
 import { loadTerrain } from './terrain/loadTerrain';
 import { dom, showToast } from './ui/dom';
 
@@ -27,7 +28,11 @@ async function boot(): Promise<void> {
     throw new Error('이 기기의 GPU는 HDR 렌더링을 지원하지 않습니다.');
   }
 
-  const field = await loadTerrain((msg) => (dom.loaderMsg.textContent = msg));
+  const field = await loadTerrain(
+    (msg) => (dom.loaderMsg.textContent = msg),
+    // While the terrain is being baked, so that it is hardly ever still on its way when the run starts.
+    () => void PhysxWorld.fetchEngine().catch(() => {}), // `bringPhysx` reports it
+  );
   dom.demAttr.textContent = field.usingDem
     ? 'Elevation: AWS Open Data Terrain Tiles / Mapzen (Everest · Himalaya)'
     : '가상 지형으로 실행 중 · 실제 에베레스트 지형을 받지 못했어요. 새로고침해 주세요.';
@@ -35,7 +40,7 @@ async function boot(): Promise<void> {
   dom.loaderMsg.textContent = '셰이더·장비·눈 입자 초기화 중...';
   await yieldToUI();
   const game = new Game(renderer, field);
-  game.frame(1 / 60);
+  game.firstFrame();
   await yieldToUI();
 
   window.__skiAppReady = true;

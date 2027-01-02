@@ -39,15 +39,22 @@ SunThroughSnow microShadow(vec2 p, vec2 macroGrad, LayerWeights w, float dist) {
   vec2 dir = uSunDir.xz / horiz;
   float rise = uSunDir.y / horiz - dot(macroGrad, dir);
   float lod = clamp(log2(dist * 0.06), 0.0, 5.0);
-  float h0 = microHeight(p, w, lod) + trackHeight(trackAt(p, 0.5));
   float reach = mix(2.8, 16.0, w.rock);
+  // One texel of this mip covers 8 m: empty, and there is no track anywhere the short march over snow can get to.
+  bool tracks = reach > 3.8 || textureLod(uTrackFar, (p - uTrackFarRect.xy) / uTrackFarRect.z + 0.5, 6.0).a > 0.0;
+  float h0 = microHeight(p, w, lod);
+  if (tracks) h0 += trackHeight(trackAt(p, 0.5));
+  // Once the ray is higher than any drift can be, nothing further out can be in its way.
+  float highest = LAYER_MAX_softA * w.soft + (LAYER_MAX_sastA + LAYER_MAX_sastB) * w.carved + LAYER_MAX_rockA * w.rock - h0 + 0.005
+    + (tracks ? 0.5 : 0.0); // the rims of ski tracks stay well below that
   float vis = 1.0, last = 0.0, inside = 0.0;
   for (int i = 0; i < uMicroSteps; i++) {
     float k = (float(i) + 1.0) / float(uMicroSteps);
     float t = 0.02 + reach * k * k;
+    if (rise * t > highest) break;
     vec2 q = p + dir * t;
     float h = microHeight(q, w, lod + k * 1.5);
-    if (dist < 40.0) h += trackHeight(trackAt(q, 0.5 + k * 2.0));
+    if (tracks && dist < 40.0) h += trackHeight(trackAt(q, 0.5 + k * 2.0));
     float under = h - h0 - rise * t;
     vis = min(vis, 1.0 - under / (0.020 + 0.24 * t));
     inside += (t - last) * smoothstep(-0.004, 0.012, under);
@@ -83,23 +90,59 @@ float snowCover(vec2 p) {
  * What a season of storm wind leaves behind, a few centimetres high: x = fine grain brushed along the wind,
  * y = sheets of wind-packed slab, broken off along torn edges.
  */
-vec2 windSkin(vec2 p, float blur) {
+float windBrushed(vec2 q) {
+  return vnoise(q / vec2(1.30, 0.075)) * 0.45 + vnoise(q / vec2(0.55, 0.034) + 7.0) * 0.33 + vnoise(q / vec2(0.21, 0.05) + 3.0) * 0.22;
+}
+vec2 alongWind(vec2 p) {
   const vec2 W = vec2(WIND_COS, WIND_SIN);
   vec2 q = vec2(dot(p, W), dot(p, vec2(-W.y, W.x)));
   q.y += (vnoise(q / vec2(5.0, 2.6)) - 0.5) * 0.9;
-  float brushed = vnoise(q / vec2(1.30, 0.075)) * 0.45 + vnoise(q / vec2(0.55, 0.034) + 7.0) * 0.33 + vnoise(q / vec2(0.21, 0.05) + 3.0) * 0.22;
-  // Two sheets, one on the other. Ragged at every scale, so the edges read as breaks and not as contour lines.
-  vec2 r = q + (vec2(vnoise(p / 0.62), vnoise(p / 0.62 + 9.0)) - 0.5) * 0.34;
-  float field = vnoise(r / vec2(17.0, 9.0) + 40.0) * 0.80 + vnoise(r / vec2(4.1, 2.6) + 3.0) * 0.13 + vnoise(r / vec2(0.9, 0.6)) * 0.05 + vnoise(p / 0.13) * 0.02;
+  return q;
+}
+/** Two sheets, one on the other. Ragged at every scale, so the edges read as breaks and not as contour lines. */
+vec2 slabRagged(vec2 p, vec2 q) { return q + (vec2(vnoise(p / 0.62), vnoise(p / 0.62 + 9.0)) - 0.5) * 0.34; }
+float slabBroad(vec2 r) { return vnoise(r / vec2(17.0, 9.0) + 40.0) * 0.80; }
+float slabSheets(vec2 p, vec2 r, float broad, float blur) {
+  float field = broad + vnoise(r / vec2(4.1, 2.6) + 3.0) * 0.13 + vnoise(r / vec2(0.9, 0.6)) * 0.05 + vnoise(p / 0.13) * 0.02;
   float w = 0.0035 + blur * 0.035;
-  float slab = smoothstep(0.50 - w, 0.50 + w, field) * 0.6 + smoothstep(0.64 - w, 0.64 + w, field) * 0.4;
-  return vec2(brushed, slab);
+  return smoothstep(0.50 - w, 0.50 + w, field) * 0.6 + smoothstep(0.64 - w, 0.64 + w, field) * 0.4;
+}
+/**
+ * The wind skin at `p` and `e` metres further along x and z. Most of the snow lies well inside a sheet or well
+ * outside of all of them, and there the sheets are flat: no need to look for their edges.
+ */
+void windSkin(vec2 p, float e, float blur, bool fine, out vec2 s0, out vec2 sx, out vec2 sy) {
+  vec2 px = p + vec2(e, 0.0), py = p + vec2(0.0, e);
+  s0 = sx = sy = vec2(0.5, 0.0);
+  vec2 q = alongWind(p), r = slabRagged(p, q), qx = q, qy = q;
+  float broad = slabBroad(r);
+  // The finer noises add 0 to 0.2, and the neighbours are hardly different.
+  float slack = 0.005 + blur * 0.035 + e * 0.6;
+  bool edges = broad + 0.20 > 0.50 - slack && broad < 0.64 + slack;
+  if (fine || edges) {
+    qx = alongWind(px);
+    qy = alongWind(py);
+  }
+  if (fine) {
+    s0.x = windBrushed(q);
+    sx.x = windBrushed(qx);
+    sy.x = windBrushed(qy);
+  }
+  if (edges) {
+    vec2 rx = slabRagged(px, qx), ry = slabRagged(py, qy);
+    s0.y = slabSheets(p, r, broad, blur);
+    sx.y = slabSheets(px, rx, slabBroad(rx), blur);
+    sy.y = slabSheets(py, ry, slabBroad(ry), blur);
+  }
 }
 
 /** Analytic soft shadow of the skier, cast onto the snow. */
 float bodyShadow(vec3 p) {
   vec3 rel = p - uBodyA[0].xyz;
   if (dot(rel, rel) > 400.0) return 1.0;
+  // Most of the snow around is nowhere near the line from the skier away from the sun.
+  vec3 aside = rel - uSunDir * dot(rel, uSunDir);
+  if (dot(aside, aside) > 16.0) return 1.0;
   float vis = 1.0;
   for (int i = 0; i < BODY_CAPSULES; i++) {
     vec3 a = uBodyA[i].xyz - p;
@@ -311,28 +354,33 @@ void main() {
     float soften = 0.05 + min(fwidth(exposure), 0.3);
     rockMask = smoothstep(0.40 - soften, 0.40 + soften, exposure) * smoothstep(0.02, 0.2, masks.z);
 
-    // What the mountain is made of, from the top down: grey limestone, the Yellow Band's tan marble, dark schist,
-    // and gneiss shot through with pale granite. South of the summit everything lies lower, as on the Lhotse Face.
-    vec2 off = p - vec2(1600.0, -451.0);
-    float level = q.y + dot(off, vec2(0.35, -0.94)) * 0.12 + smoothstep(700.0, 2400.0, off.y) * 950.0 + fold * 0.6 + (vnoise(p / 210.0) - 0.5) * 60.0;
-    float tone = clamp(0.5 + 1.1 * (fbm(vec2(p.x + p.y, q.y * 1.2) * 0.021) - 0.5) + (vnoise(vec2(b / 5.5, (p.x - p.y) / 60.0)) - 0.5) * 0.35, 0.0, 1.0);
-    vec3 limestone = mix(vec3(0.250, 0.236, 0.222), vec3(0.420, 0.398, 0.368), tone);
-    vec3 marble = mix(vec3(0.255, 0.220, 0.170), vec3(0.455, 0.398, 0.314), tone);
-    vec3 schist = mix(vec3(0.140, 0.130, 0.124), vec3(0.285, 0.258, 0.232), tone);
-    vec3 gneiss = mix(vec3(0.185, 0.164, 0.146), vec3(0.330, 0.298, 0.264), tone);
-    float sill = smoothstep(0.60, 0.67, vnoise(vec2(b / 95.0 + (p.x + p.y) / 700.0, (p.x - p.y) / 520.0)) * 0.8 + vnoise(q.xz / 60.0 + q.y / 31.0) * 0.2);
-    gneiss = mix(gneiss, vec3(0.470, 0.440, 0.410), sill * 0.75);
-    rockAlb = mix(gneiss, schist, smoothstep(6900.0, 7300.0, level));
-    float interbed = smoothstep(0.30, 0.55, vnoise(vec2(b / 14.0, (p.x + p.y) / 340.0)));
-    rockAlb = mix(rockAlb, mix(schist * 1.35, marble, interbed), smoothstep(8185.0, 8215.0, level));
-    rockAlb = mix(rockAlb, limestone, smoothstep(8560.0, 8600.0, level));
-    rockAlb *= clamp(1.0 + patina, 0.55, 1.5) * (1.0 - 0.62 * cracks);
-    rockAlb *= mix(1.0, 0.82 + 0.30 * smoothstep(-0.6, 0.6, r1.w) + 0.20 * r2.w, facing);
-    rockAlb *= clamp(1.0 + (skin.w * 22.0 + coarse.w * mix(12.0, 24.0, closeUp)) * facing, 0.55, 1.55);
-    float gritty = 1.0 - smoothstep(0.010, 0.030, rockPixel);
-    if (gritty > 0.0) rockAlb *= 1.0 + ((vnoise(q.xz * 23.0 + q.y * vec2(17.0, 29.0)) - 0.5) * 0.42 + (vnoise(q.zx * 61.0 + q.y * vec2(47.0, 71.0)) - 0.5) * 0.46) * gritty;
-    rockAO = (1.0 - 0.55 * cracks) * hollow * mix(0.9, smoothstep(-1.5, 0.35, r0.w) * 0.45 + smoothstep(-1.2, 0.3, r1.w) * 0.32 + smoothstep(-1.0, 0.3, r2.w) * 0.23, facing);
+    if (rockMask > 0.0) { // under snow nobody sees its colour
+      // What the mountain is made of, from the top down: grey limestone, the Yellow Band's tan marble, dark schist,
+      // and gneiss shot through with pale granite. South of the summit everything lies lower, as on the Lhotse Face.
+      vec2 off = p - vec2(1600.0, -451.0);
+      float level = q.y + dot(off, vec2(0.35, -0.94)) * 0.12 + smoothstep(700.0, 2400.0, off.y) * 950.0 + fold * 0.6 + (vnoise(p / 210.0) - 0.5) * 60.0;
+      float tone = clamp(0.5 + 1.1 * (fbm(vec2(p.x + p.y, q.y * 1.2) * 0.021) - 0.5) + (vnoise(vec2(b / 5.5, (p.x - p.y) / 60.0)) - 0.5) * 0.35, 0.0, 1.0);
+      vec3 limestone = mix(vec3(0.250, 0.236, 0.222), vec3(0.420, 0.398, 0.368), tone);
+      vec3 marble = mix(vec3(0.255, 0.220, 0.170), vec3(0.455, 0.398, 0.314), tone);
+      vec3 schist = mix(vec3(0.140, 0.130, 0.124), vec3(0.285, 0.258, 0.232), tone);
+      vec3 gneiss = mix(vec3(0.185, 0.164, 0.146), vec3(0.330, 0.298, 0.264), tone);
+      float sill = smoothstep(0.60, 0.67, vnoise(vec2(b / 95.0 + (p.x + p.y) / 700.0, (p.x - p.y) / 520.0)) * 0.8 + vnoise(q.xz / 60.0 + q.y / 31.0) * 0.2);
+      gneiss = mix(gneiss, vec3(0.470, 0.440, 0.410), sill * 0.75);
+      rockAlb = mix(gneiss, schist, smoothstep(6900.0, 7300.0, level));
+      float interbed = smoothstep(0.30, 0.55, vnoise(vec2(b / 14.0, (p.x + p.y) / 340.0)));
+      rockAlb = mix(rockAlb, mix(schist * 1.35, marble, interbed), smoothstep(8185.0, 8215.0, level));
+      rockAlb = mix(rockAlb, limestone, smoothstep(8560.0, 8600.0, level));
+      rockAlb *= clamp(1.0 + patina, 0.55, 1.5) * (1.0 - 0.62 * cracks);
+      rockAlb *= mix(1.0, 0.82 + 0.30 * smoothstep(-0.6, 0.6, r1.w) + 0.20 * r2.w, facing);
+      rockAlb *= clamp(1.0 + (skin.w * 22.0 + coarse.w * mix(12.0, 24.0, closeUp)) * facing, 0.55, 1.55);
+      float gritty = 1.0 - smoothstep(0.010, 0.030, rockPixel);
+      if (gritty > 0.0) rockAlb *= 1.0 + ((vnoise(q.xz * 23.0 + q.y * vec2(17.0, 29.0)) - 0.5) * 0.42 + (vnoise(q.zx * 61.0 + q.y * vec2(47.0, 71.0)) - 0.5) * 0.46) * gritty;
+      rockAO = (1.0 - 0.55 * cracks) * hollow * mix(0.9, smoothstep(-1.5, 0.35, r0.w) * 0.45 + smoothstep(-1.2, 0.3, r1.w) * 0.32 + smoothstep(-1.0, 0.3, r2.w) * 0.23, facing);
+    }
   }
+
+  // Where the rock is bare, only the broad relief of the snow still counts (for the light in the hollows).
+  bool snowShows = rockMask < 1.0;
 
   // Bare ice is rare: most of it carries a thin, broken cover of blown snow.
   float cover = 0.0;
@@ -340,7 +388,7 @@ void main() {
   float iceField = masks.y;
   if (masks.y > 0.02 && dist < 900.0) {
     cover = snowCover(p);
-    if (dist < 45.0) {
+    if (snowShows && dist < 45.0) {
       float e = max(0.03, footprint);
       coverG = (vec2(snowCover(p + vec2(e, 0.0)), snowCover(p + vec2(0.0, e))) - cover) / e * 0.012 * masks.y * (1.0 - smoothstep(20.0, 45.0, dist));
     }
@@ -387,11 +435,12 @@ void main() {
 
     // Brushed grain and broken slabs: the texture between the big drifts and the single grains.
     float skinFade = (1.0 - smoothstep(0.05, 0.20, footprint)) * (1.0 - 0.8 * masks.y) * (1.0 - smoothstep(0.01, 0.05, track.x + track.y)) * (1.0 - masks.z);
-    if (skinFade > 0.01) {
+    if (snowShows && skinFade > 0.01) {
       float windy = smoothstep(0.25, 0.65, masks.w + (vnoise(p / 6.3 + 17.0) - 0.5) * 0.5);
       vec2 height = vec2(mix(0.0012, 0.0034, windy) * (1.0 - smoothstep(0.008, 0.035, footprint)), mix(0.003, 0.008, max(masks.x, windy))) * skinFade;
       float e = max(0.011, footprint * 0.7);
-      vec2 s0 = windSkin(p, footprint), sx = windSkin(p + vec2(e, 0.0), footprint), sy = windSkin(p + vec2(0.0, e), footprint);
+      vec2 s0, sx, sy;
+      windSkin(p, e, footprint, height.x > 0.0, s0, sx, sy);
       vec2 dx = sx - s0, dy = sy - s0;
       g += vec2(dot(dx, height), dot(dy, height)) / e;
       // Freshly broken edges are bright, coarse snow.
@@ -421,7 +470,7 @@ void main() {
         // They stay their true size, so they melt into an even white a few metres out.
         float near = 1.0 - smoothstep(0.0025, 0.011, footprint);
         vec2 turned = mat2(0.921, 0.390, -0.390, 0.921) * p;
-        vec3 grainHash = near > 0.0 ? mix(grains(p / 0.0046), grains(turned / 0.0105 + 51.0), 0.45) : vec3(0.0);
+        vec3 grainHash = near > 0.0 && snowShows ? mix(grains(p / 0.0046), grains(turned / 0.0105 + 51.0), 0.45) : vec3(0.0);
         float loose = settled * near * (1.0 - 0.6 * pressed);
         crystal = grainHash.z * loose;
         g += grainHash.xy * 0.34 * loose;
@@ -489,7 +538,8 @@ void main() {
 
   // ---- Material ------------------------------------------------------------------------------
   float iceMask = masks.y * (1.0 - smoothstep(0.0, 0.05, track.y));
-  float mottled = fbm(p * 0.021);
+  float mottled = 0.5; // matters for crust, ice and the forest line only
+  if (masks.x > 0.0 || iceMask > 0.0 || vWorldPos.y < 4400.0) mottled = fbm(p * 0.021);
   // ---- Roughness map: loose crystals scatter, wind and skis polish, ice mirrors.
   float worn = vnoise(p / 7.3 + 13.0) * 0.6 + vnoise(p / 0.43) * 0.4;
   float rough = mix(0.88, 0.60, smoothstep(0.35, 0.75, masks.w));
@@ -607,7 +657,7 @@ void main() {
   float mirror = skyMirror(0.02, rough, NdotV) * mix(0.55, 1.0, iceMask * snow);
   col += textureLod(uSky, reflect(-V, normalize(mix(baseN, N, 0.6))), rough * 5.0).rgb * mirror * ao * microAO * gloss * matt;
 
-  if (uGlints > 0.0 && dist < 30.0 && rockMask < 0.5) {
+  if (uGlints > 0.0 && dist < 30.0 && rockMask < 0.5 && sunVis > 0.0) {
     float fade = (1.0 - smoothstep(9.0, 30.0, dist)) * (1.0 - uStorm) * (1.0 - 0.5 * inTrench);
     float sparkle = glints(p, fx, fy, footprint, normalize(mix(baseN, N, 0.35)), H);
     // Bare ice has no loose crystals.
@@ -615,7 +665,7 @@ void main() {
   }
 
   // Spindrift: the wind drags thin veils of loose snow along the ground.
-  if (dist < 260.0) {
+  if (dist < 260.0 && baseN.y > 0.48) { // it runs along the ground, it does not hang on walls
     const vec2 W = vec2(WIND_COS, WIND_SIN);
     vec2 q = vec2(dot(p, W), dot(p, vec2(-W.y, W.x)));
     q.y += (vnoise(q / 23.0 + 2.0) - 0.5) * 7.0;
@@ -624,7 +674,7 @@ void main() {
       float veil = vnoise(vec2(q.x - uTime * 7.5, q.y * 5.0) / vec2(5.2, 4.2)) * 0.6 + vnoise(vec2(q.x - uTime * 9.5, q.y * 7.0) / vec2(1.7, 2.1)) * 0.4;
       veil = smoothstep(0.44, 0.82, veil) * gust * smoothstep(1.5, 9.0, dist) * (1.0 - smoothstep(90.0, 260.0, dist));
       veil *= clamp(0.35 + 1.1 * (1.0 - NdotV), 0.0, 1.0) * (1.0 - 0.7 * inTrench);
-      veil *= smoothstep(0.48, 0.76, baseN.y); // it runs along the ground, it does not hang on walls
+      veil *= smoothstep(0.48, 0.76, baseN.y);
       vec3 blown = vec3(0.93, 0.95, 0.97) * (uSunColor * uSunIntensity * macroSun * 0.62 + skyLight * uShadowFill * 1.35);
       col = mix(col, blown, veil * 0.42);
     }

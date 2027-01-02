@@ -43,6 +43,27 @@ describe('terrain quadtree', () => {
     }
   });
 
+  it.each(views)('draws front to back as seen from (%d, %d)', (x, z) => {
+    const t = make();
+    t.update(x, z, () => true);
+    const all = patches(t);
+    for (let a = 0; a < 24; a++) {
+      const dx = Math.cos(a * 0.2618 + 0.05);
+      const dz = Math.sin(a * 0.2618 + 0.05);
+      // Where the line of sight enters each patch it crosses, in drawing order.
+      let reached = 0;
+      for (const p of all) {
+        const [x0, x1] = [(p.x - x) / dx, (p.x + p.size - x) / dx].sort((m, n) => m - n);
+        const [z0, z1] = [(p.z - z) / dz, (p.z + p.size - z) / dz].sort((m, n) => m - n);
+        const enter = Math.max(x0, z0, 0);
+        if (Math.min(x1, z1) - enter < 1e-3) continue;
+        expect(enter).toBeGreaterThanOrEqual(reached - 1e-3);
+        reached = enter;
+      }
+      expect(reached).toBeGreaterThan(OUTER_SPAN / 20);
+    }
+  });
+
   it('puts centimetre-scale cells under the skier', () => {
     const t = make();
     t.update(10, 10, () => true);
